@@ -322,6 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
         menu.addItem(.separator())
         action("Settings…", #selector(openSettings), key: ",")
+        action("Restart VoiceBar", #selector(restart))
         let quit = NSMenuItem(title: "Quit VoiceBar", action: #selector(NSApplication.terminate(_:)),
                               keyEquivalent: "q")
         menu.addItem(quit)
@@ -337,6 +338,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     }
 
     @objc private func closeMenu() { statusItem.menu?.cancelTracking() }
+
+    /// Relaunches the app once this process has exited, so the new instance
+    /// is not handed back to the old one by Launch Services.
+    @objc private func restart() {
+        let script = "while kill -0 \(getpid()) 2>/dev/null; do sleep 0.1; done; open \"$0\""
+        let relaunch = Process()
+        relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
+        relaunch.arguments = ["-c", script, Bundle.main.bundlePath]
+        do {
+            try relaunch.run()
+        } catch {
+            fail("Restart failed: \(error.localizedDescription)")
+            return
+        }
+        NSApp.terminate(nil)
+    }
 
     @objc private func copyLast() {
         NSPasteboard.general.clearContents()
