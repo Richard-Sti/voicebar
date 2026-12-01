@@ -63,6 +63,16 @@ assert(strippingOutros("Send it on Friday. Thanks.") == ("Send it on Friday. Tha
 assert(strippingOutros("Thanks for watching!") == ("", true))
 assert(strippingOutros("We are thanks for watching closely") == ("We are thanks for watching closely", false))
 assert(strippingOutros("Version 2.5 is out.") == ("Version 2.5 is out.", false))
+// An outro glued onto the last sentence by a comma, dash or capital is cut too.
+assert(strippingOutros("Symbols should have definitions, Thank you for watching!")
+    == ("Symbols should have definitions.", true))
+assert(strippingOutros("Check the plots — thanks for watching.") == ("Check the plots.", true))
+assert(strippingOutros("Fix the DPI Thank you for watching!") == ("Fix the DPI.", true))
+assert(strippingOutros("First point, thanks for watching! Second point.")
+    == ("First point. Second point.", true))
+assert(strippingOutros("I kept thanks for watching in the script") ==
+    ("I kept thanks for watching in the script", false))
+assert(strippingOutros("Okay, thank you.") == ("Okay, thank you.", false))
 
 // Silence trimming keeps the speech plus padding and leaves all-quiet audio alone.
 func tone(_ seconds: Double, _ level: Int16) -> Data {

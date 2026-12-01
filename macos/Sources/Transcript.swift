@@ -41,10 +41,40 @@ func strippingOutros(_ transcript: String) -> (text: String, stripped: Bool) {
         }
     }
     sentences.append(transcript[start...])
-    let kept = sentences.filter { !whisperOutroPhrases.contains(normalise($0)) }
+    var stripped = false
+    let kept = sentences.compactMap { sentence -> String? in
+        if whisperOutroPhrases.contains(normalise(sentence)) { stripped = true; return nil }
+        if let head = headBeforeAttachedOutro(sentence) { stripped = true; return head }
+        return String(sentence)
+    }
     let text = kept.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         .filter { !$0.isEmpty }.joined(separator: " ")
-    return (text, kept.count < sentences.count)
+    return (text, stripped)
+}
+
+/// For a sentence that ends in an outro Whisper tacked on ("… definitions, Thank
+/// you for watching!"), the part before it, closed with a full stop. The outro must
+/// follow a comma, semicolon, colon or dash, or start with a capital mid-sentence,
+/// so ordinary phrasing ("we are thanks for watching closely") is left alone.
+private func headBeforeAttachedOutro(_ sentence: Substring) -> String? {
+    let words = sentence.split(whereSeparator: \.isWhitespace)
+    guard words.count >= 2 else { return nil }
+    let separators = ",;:-–—"
+    for k in 1..<words.count {
+        let tail = words[(words.count - k)...].joined(separator: " ")
+        guard whisperOutroPhrases.contains(normalise(tail)) else { continue }
+        var head = Array(words[..<(words.count - k)])
+        let attached = head.last.map { separators.contains($0.last!) } == true
+            || words[words.count - k].first?.isUppercase == true
+        guard attached else { return nil }
+        while let last = head.last, last.allSatisfy({ separators.contains($0) }) { head.removeLast() }
+        guard !head.isEmpty else { return "" }
+        var text = head.joined(separator: " ")
+        while let c = text.last, separators.contains(c) { text.removeLast() }
+        if let c = text.last, !".!?".contains(c) { text.append(".") }
+        return text
+    }
+    return nil
 }
 
 /// `text` in place of the template's "..." (or "…"), or after the template if it has neither.
