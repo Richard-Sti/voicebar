@@ -21,6 +21,6 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>VoiceBar records your voice while you hold the dictation shortcut and sends it for transcription.</string>
+    <string>VoiceBar records your voice while you hold the dictation shortcut and transcribes it on this Mac.</string>
 </dict>
 </plist>

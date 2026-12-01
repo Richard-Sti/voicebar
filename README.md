@@ -1,12 +1,12 @@
 # VoiceBar
 
-Menu-bar dictation for macOS using Whisper (Groq or OpenAI). Press a shortcut, speak, and the text is pasted into the focused window.
+Menu-bar dictation for macOS using Whisper Large V3, run locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on the Mac's GPU. Press a shortcut, speak, and the text is pasted into the focused window. Audio never leaves the Mac.
 
 Originally a fork of [williamjameshandley/linux-voice](https://github.com/williamjameshandley/linux-voice) by Will Handley; now developed independently.
 
 ## Install
 
-Needs only the Xcode Command Line Tools (`xcode-select --install`).
+Needs the Xcode Command Line Tools (`xcode-select --install`) and CMake (`brew install cmake`). The first build fetches and compiles whisper.cpp (pinned in `macos/whisper.sh`).
 
 ```bash
 git clone https://github.com/Richard-Sti/voicebar
@@ -15,11 +15,19 @@ macos/build.sh                 # builds and installs ~/Applications/VoiceBar.app
 open ~/Applications/VoiceBar.app
 ```
 
-Then:
+Then download the model weights once (3.1 GB) and check them against the [published SHA-256](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v3.bin):
 
-1. Open **Settings** from the menu-bar microphone and enter a Whisper API key: Groq ([free key](https://console.groq.com)) or OpenAI.
-2. Allow VoiceBar under System Settings › Privacy & Security › **Accessibility** (needed to paste) and **Microphone**.
-3. Optionally turn on **Launch at login**.
+```bash
+mkdir -p ~/Library/Application\ Support/VoiceBar/Models && cd "$_"
+curl -fL -o ggml-large-v3.bin.part https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin
+echo "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2  ggml-large-v3.bin.part" | shasum -a 256 -c &&
+    mv ggml-large-v3.bin.part ggml-large-v3.bin
+```
+
+The weights stay outside the app, so rebuilding does not download them again. If they are missing, VoiceBar keeps the recording and asks for the file instead (it verifies the checksum before using it).
+
+1. Allow VoiceBar under System Settings › Privacy & Security › **Accessibility** (needed to paste) and **Microphone**.
+2. Optionally turn on **Launch at login**.
 
 ### Keeping permissions across rebuilds
 
@@ -66,9 +74,10 @@ By default a dictation shortcut starts recording and pressing it again stops; Se
 - **Spoken language:** choose **English** or **Czech** at the top of the microphone menu; the tick marks the current choice. Settings also offers automatic detection.
 - **Keep microphone ready** keeps the mic open between recordings so the first word is never clipped.
 - **Bluetooth headphones:** VoiceBar records from the Mac's built-in microphone when the default input is a Bluetooth headset, since opening the headset's microphone switches it to its call profile and degrades whatever is playing. Other inputs are used as they are.
-- **Offline recovery:** if a transcription fails for lack of network, the audio is kept and the menu offers to retry it.
+- **Model loading:** the first dictation after launch loads the weights (a second or two once they are in the file cache, longer straight after a reboot); later dictations reuse them.
+- **Recovery:** if a transcription fails or the weights are missing, the audio is kept on disk and the menu offers to retry it.
 
-API keys live in the Keychain; other settings in the app's preferences.
+Settings live in the app's preferences.
 
 ## Troubleshooting
 
@@ -80,7 +89,7 @@ API keys live in the Keychain; other settings in the app's preferences.
 ```bash
 macos/check.sh             # offline self-check
 macos/check.sh --mic       # also test recording
-macos/check.sh --network   # also test the API key
+macos/check.sh --model     # also transcribe speech from `say` with the local weights
 ```
 
 ## Python script (legacy)

@@ -3,7 +3,7 @@ import Security
 import ServiceManagement
 import SwiftUI
 
-/// API keys live in the login Keychain, not in a config file.
+/// Clears login Keychain items left by older versions.
 enum Keychain {
     private static let service = "com.rstiskalek.voicebar"
 
@@ -11,17 +11,6 @@ enum Keychain {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
          kSecAttrAccount as String: account]
-    }
-
-    static func get(_ account: String) -> String {
-        var q = query(account)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else {
-            return ""
-        }
-        return String(decoding: data, as: UTF8.self)
     }
 
     static func set(_ account: String, _ value: String) {
@@ -33,7 +22,7 @@ enum Keychain {
     }
 }
 
-/// User settings: shortcuts and options in UserDefaults, keys in the Keychain.
+/// User settings, kept in UserDefaults.
 @MainActor
 final class Settings: ObservableObject {
     static let shared = Settings()
@@ -49,12 +38,14 @@ final class Settings: ObservableObject {
         didSet { defaults.set(keepMicReady, forKey: "keepMicReady"); onAudioChange() }
     }
     @Published var holdToTalk: Bool { didSet { defaults.set(holdToTalk, forKey: "holdToTalk") } }
-    @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
+    /// Whether the Large V3 weights are in Application Support.
+    @Published private(set) var modelInstalled = LocalModel.isInstalled()
+    @Published private(set) var modelMessage = ""
+    private var importing = false
     @Published var language: String { didSet { defaults.set(language, forKey: "language") } }
     @Published var vocabulary: String { didSet { defaults.set(vocabulary, forKey: "vocabulary") } }
     /// Wrapper for the bracket shortcut; "..." marks where the dictation goes.
     @Published var wrapTemplate: String { didSet { defaults.set(wrapTemplate, forKey: "wrapTemplate") } }
-    @Published var transcriptionKey: String { didSet { Keychain.set("transcription", transcriptionKey) } }
     @Published var launchAtLogin: Bool {
         didSet {
             do {
@@ -89,13 +80,41 @@ final class Settings: ObservableObject {
         hotkeys = keys
         holdToTalk = d.object(forKey: "holdToTalk") as? Bool ?? false  // default: tap to start and stop
         keepMicReady = d.bool(forKey: "keepMicReady")
-        provider = d.string(forKey: "provider") ?? "groq"
         language = d.string(forKey: "language") ?? "en"
         vocabulary = d.string(forKey: "vocabulary") ?? ""
         wrapTemplate = d.string(forKey: "wrapTemplate") ?? "[...]"
-        transcriptionKey = Keychain.get("transcription")
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
+
+    /// Asks for ggml-large-v3.bin, checks it against the published SHA-256 and
+    /// copies it into Application Support. Nothing leaves the Mac.
+    func chooseModelFile() {
+        modelInstalled = LocalModel.isInstalled()
+        guard !importing else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose \(LocalModel.fileName)"
+        panel.message = "VoiceBar transcribes on this Mac with \(LocalModel.name). Choose \(LocalModel.fileName) (3.1 GB, from \(LocalModel.source))."
+        panel.prompt = "Use Model"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        modelMessage = "Checking \(file.lastPathComponent)…"
+        importing = true
+        Task.detached(priority: .userInitiated) {
+            let result = Result { try LocalModel.importFile(file) }
+            await MainActor.run {
+                self.importing = false
+                self.modelInstalled = LocalModel.isInstalled()
+                switch result {
+                case .success: self.modelMessage = ""
+                case .failure(let error): self.modelMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func refreshModelStatus() { modelInstalled = LocalModel.isInstalled() }
 
     private func saveHotkeys() {
         for action in Action.allCases {
@@ -122,10 +141,8 @@ final class Settings: ObservableObject {
             if let hk { d.set(hk.plist, forKey: "hotkey.\(action)") }
         }
         d.set(cfg.string("hotkey", "mode") == "hold", forKey: "holdToTalk")
-        if let v = cfg.string("transcription", "backend") { d.set(v, forKey: "provider") }
         if let v = cfg.string("transcription", "language") { d.set(v, forKey: "language") }
         if let v = cfg.string("transcription", "prompt") { d.set(v, forKey: "vocabulary") }
-        if let v = cfg.string("transcription", "api_key"), !v.isEmpty { Keychain.set("transcription", v) }
         d.set(true, forKey: "importedPythonConfig")
     }
 }
@@ -224,15 +241,23 @@ struct SettingsView: View {
                 Text("Keeps the microphone running between recordings so the first word is never clipped; macOS then shows its microphone indicator all the time.")
                     .foregroundStyle(.secondary)
             }
-            Section("Transcription (Whisper)") {
-                Picker("Provider", selection: $settings.provider) {
-                    Text("Groq").tag("groq")
-                    Text("OpenAI").tag("openai")
+            Section {
+                LabeledContent("Model", value: "Local · \(LocalModel.name)")
+                // Always offered, so a damaged file of the right size can be replaced.
+                LabeledContent(settings.modelInstalled ? "Weights" : "Weights missing") {
+                    Button("Choose \(LocalModel.fileName)…") { settings.chooseModelFile() }
                 }
-                SecureField("API key", text: $settings.transcriptionKey)
+                if !settings.modelMessage.isEmpty {
+                    Text(settings.modelMessage).foregroundStyle(.secondary)
+                }
                 TextField("Vocabulary hint", text: $settings.vocabulary,
                           prompt: Text("e.g. UKIDSS, 2M++, Schechter, Petrosian"), axis: .vertical)
-                    .lineLimit(2...4)
+                    .lineLimit(2...6)
+            } header: {
+                Text("Transcription")
+            } footer: {
+                Text("Whisper reads only the last ~220 tokens of the hint (about 50 terms); a short sentence naming the terms works better than a bare list.")
+                    .foregroundStyle(.secondary)
             }
             Section {
                 Toggle("Launch at login", isOn: $settings.launchAtLogin)

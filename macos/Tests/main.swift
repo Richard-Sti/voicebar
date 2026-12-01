@@ -1,9 +1,15 @@
 // Self-check for the parts of VoiceBar that run without a GUI.
-// Run: ./check.sh [--indicator] [--mic] [--network]
+// Run: ./check.sh [--indicator] [--mic] [--model]
 //   --indicator checks the floating dot in a logged-in graphical session
 //   --mic      records 1.5 s through the Recorder and checks the pre-roll
-//   --network  sends 1 s of silence to the transcription API
+//   --model    transcribes speech from `say` with the local Large V3 weights, twice
+import AVFoundation
 import Cocoa
+
+let known: Set = ["--indicator", "--mic", "--model"]
+if let unknown = CommandLine.arguments.dropFirst().first(where: { !known.contains($0) }) {
+    fatalError("unknown option \(unknown)")
+}
 
 // Config parsing on a sample with every construct the reader supports.
 let sample = """
@@ -110,23 +116,53 @@ if CommandLine.arguments.contains("--mic") {
     if seconds < 0.8 { print("mic check FAILED: no pre-roll"); exit(1) }
 }
 
-if CommandLine.arguments.contains("--network") {
-    let real = Config.load()
-    guard let key = real.string("transcription", "api_key") else { fatalError("no api_key in config.toml") }
-    let groq = real.string("transcription", "backend") != "openai"
-    let t = Transcriber(
-        baseURL: URL(string: groq ? "https://api.groq.com/openai/v1" : "https://api.openai.com/v1")!,
-        apiKey: key, model: groq ? "whisper-large-v3-turbo" : "whisper-1", language: "en", prompt: "")
+// A file of the wrong size is refused before hashing; the hash itself is SHA-256.
+let notModel = FileManager.default.temporaryDirectory.appendingPathComponent("voicebar-not-model.bin")
+try Data("abc".utf8).write(to: notModel)
+assert(!LocalModel.isInstalled(at: notModel))
+let abcHash = try LocalModel.sha256(of: notModel)
+assert(abcHash == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+do { try LocalModel.importFile(notModel); fatalError("imported a file that is not the model") } catch {}
+print("model file checks passed")
+
+/// Speech synthesised by `say` as 16 kHz mono 16-bit PCM, the Recorder's format.
+func spoken(_ text: String) throws -> Data {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("voicebar-say.wav")
+    let say = Process()
+    say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+    say.arguments = ["-o", file.path, "--file-format=WAVE", "--data-format=LEI16@16000", text]
+    try say.run()
+    say.waitUntilExit()
+    let audio = try AVAudioFile(forReading: file, commonFormat: .pcmFormatInt16, interleaved: true)
+    let buffer = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: AVAudioFrameCount(audio.length))!
+    try audio.read(into: buffer)
+    return Data(bytes: buffer.int16ChannelData![0], count: Int(buffer.frameLength) * 2)
+}
+
+if CommandLine.arguments.contains("--model") {
+    guard LocalModel.isInstalled() else { fatalError("no weights at \(LocalModel.url.path)") }
+    let engine = LocalWhisper()
+    var failure: String?
     let done = DispatchSemaphore(value: 0)
     Task {
         do {
-            let text = try await t.transcribe(wav: wav)
-            print("network check passed (silence transcribed as \"\(text)\")")
+            let loaded = try await engine.load()
+            print(String(format: "model check: loaded in %.1f s", loaded))
+            for sentence in ["The quick brown fox jumps over the lazy dog.", "Send the referee report on Friday."] {
+                let start = Date()
+                let text = try await engine.transcribe(pcm16: try spoken(sentence), language: "en", prompt: "")
+                let words = { (s: String) in s.lowercased().filter { $0.isLetter || $0 == " " } }
+                print(String(format: "model check: %.2f s -> \"%@\"", Date().timeIntervalSince(start), text))
+                if words(text) != words(sentence) { failure = "wrong transcript"; break }
+            }
+            if failure == nil, try await engine.load() != 0 { failure = "the second clip reloaded the model" }
         } catch {
-            print("network check FAILED: \(error.localizedDescription)")
-            exit(1)
+            failure = error.localizedDescription
         }
         done.signal()
     }
     done.wait()
+    engine.unload()  // before exit, or ggml aborts and hides the result
+    if let failure { print("model check FAILED: \(failure)"); exit(1) }
+    print("model checks passed")
 }

@@ -9,7 +9,7 @@ let logger = Logger(subsystem: "com.rstiskalek.voicebar", category: "app")
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTextFieldDelegate, NSWindowDelegate {
     private static let minSeconds = 0.3
-    private static let maxSeconds = 300.0  // 9.6 MB of audio, under Groq's 25 MB free-tier limit
+    private static let maxSeconds = 300.0
     private static let silencePeak = 500
 
     private let settings = Settings.shared
@@ -36,7 +36,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     /// App that consecutive dictations went into; the next one gets a leading space.
     private var continuingIn: pid_t?
-    private var lastTranscript = ""
+    /// The last dictations, newest first, kept across launches so the menu can copy them.
+    private var recentTranscripts = UserDefaults.standard.stringArray(forKey: "recentTranscripts") ?? [] {
+        didSet { UserDefaults.standard.set(recentTranscripts, forKey: "recentTranscripts") }
+    }
+    private static let recentCount = 10
+    private let whisper = LocalWhisper.shared
+    /// Set after the first dictation loads the weights; later ones reuse them.
+    private var modelLoaded = false
     private var status = "Ready" { didSet { logger.notice("status: \(self.status, privacy: .public)") } }
 
     private let recoveryURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -69,12 +76,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         if !AXIsProcessTrustedWithOptions(prompt) {
             status = "Allow VoiceBar under Privacy & Security › Accessibility"
         }
-        if settings.transcriptionKey.isEmpty { openSettings() }
+        if !LocalModel.isInstalled() {
+            status = "\(LocalModel.name) weights missing"
+            openSettings()
+        }
         logger.notice("""
             started; accessibility=\(AXIsProcessTrusted(), privacy: .public) \
             microphone=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue, privacy: .public) (3 = authorized)
             """)
     }
+
+    func applicationWillTerminate(_ notification: Notification) { whisper.unload() }
 
     // MARK: - Shortcuts
 
@@ -180,29 +192,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
     }
 
-    private func process(_ pcm: Data, action: Action, target: NSRunningApplication?) async {
-        guard !settings.transcriptionKey.isEmpty else {
-            fail("Add a \(settings.provider.capitalized) API key in Settings")
-            openSettings()
-            return
+    /// Returns false when the recording could not be transcribed (and was saved for a retry).
+    @discardableResult
+    private func process(_ pcm: Data, action: Action, target: NSRunningApplication?) async -> Bool {
+        // The audio never leaves the Mac: without the weights it is kept for later.
+        guard LocalModel.isInstalled() else {
+            fail("\(LocalModel.name) weights missing; \(saveRecovery(wavData(pcm), action: action))")
+            settings.chooseModelFile()
+            return false
         }
-        status = "Transcribing…"
-        let wav = wavData(pcm)
         let text: String
         do {
-            text = try await transcriber().transcribe(wav: wav)
+            if !modelLoaded {
+                status = "Loading \(LocalModel.name)…"
+                let seconds = try await whisper.load()
+                logger.notice("loaded model in \(seconds, format: .fixed(precision: 1), privacy: .public) s")
+                modelLoaded = true
+            }
+            status = "Transcribing…"
+            let start = Date()
+            text = try await whisper.transcribe(pcm16: pcm, language: settings.language,
+                                                prompt: settings.vocabulary)
+            logger.notice("transcribed in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public) s")
         } catch {
-            saveRecovery(wav, action: action)
-            let reason = (error as? URLError).map { "Network error (\($0.code.rawValue))" }
-                ?? "Transcription failed: \(error.localizedDescription)"
-            fail("\(reason); recording saved, use “Transcribe saved recording”")
-            return
+            fail("Transcription failed: \(error.localizedDescription); \(saveRecovery(wavData(pcm), action: action))")
+            return false
         }
         guard !isLikelyHallucination(text) else {
             status = text.isEmpty ? "No speech detected" : "Ignored “\(text)” (Whisper's filler for noise)"
-            return
+            return true
         }
-        lastTranscript = text
+        recentTranscripts = Array(([text] + recentTranscripts.filter { $0 != text }).prefix(Self.recentCount))
 
         await Typer.waitForModifierRelease()
         if let target, target != NSWorkspace.shared.frontmostApplication {
@@ -221,35 +241,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             continuingIn = nil
         }
         status = "Ready"
+        return true
     }
 
     // MARK: - Services
 
-    private var providerURL: URL {
-        URL(string: settings.provider == "openai" ? "https://api.openai.com/v1" : "https://api.groq.com/openai/v1")!
-    }
-
-    private func transcriber() -> Transcriber {
-        Transcriber(baseURL: providerURL, apiKey: settings.transcriptionKey,
-                    model: settings.provider == "openai" ? "whisper-1" : "whisper-large-v3-turbo",
-                    language: settings.language, prompt: settings.vocabulary)
-    }
-
-    private func saveRecovery(_ wav: Data, action: Action) {
-        try? FileManager.default.createDirectory(at: recoveryURL.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true)
-        try? wav.write(to: recoveryURL)
+    /// Keeps the audio for “Transcribe saved recording”; returns the status to show.
+    private func saveRecovery(_ wav: Data, action: Action) -> String {
+        do {
+            try FileManager.default.createDirectory(at: recoveryURL.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try wav.write(to: recoveryURL, options: .atomic)
+        } catch {
+            return "recording could not be saved (\(error.localizedDescription))"
+        }
         UserDefaults.standard.set(action.rawValue, forKey: "recoveryAction")
+        return "recording saved, use “Transcribe saved recording”"
     }
 
     @objc private func transcribeSaved() {
-        guard state == .idle, let wav = try? Data(contentsOf: recoveryURL), wav.count > 44 else { return }
-        try? FileManager.default.removeItem(at: recoveryURL)
+        // The app writes 44-byte headers and whole 16-bit samples; anything else is not ours.
+        guard state == .idle, let wav = try? Data(contentsOf: recoveryURL),
+              wav.count > 44, wav.count % 2 == 0 else { return }
         let target = NSWorkspace.shared.frontmostApplication
         let action = Action(rawValue: UserDefaults.standard.integer(forKey: "recoveryAction")) ?? .record
         state = .processing
         Task {
-            await process(Data(wav.dropFirst(44)), action: action, target: target)
+            // Deleted only once transcribed, so quitting midway keeps it.
+            if await process(Data(wav.dropFirst(44)), action: action, target: target) {
+                try? FileManager.default.removeItem(at: recoveryURL)
+            }
             state = .idle
         }
     }
@@ -286,6 +307,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
 
         info(status)
+        info("Local · \(LocalModel.name)")
+        if !LocalModel.isInstalled() {
+            action("Choose \(LocalModel.fileName)…", #selector(chooseModel))
+        }
         for (code, name) in [("en", "English"), ("cs", "Czech")] {
             let item = NSMenuItem(title: "Language: \(name)", action: #selector(selectLanguage(_:)), keyEquivalent: "")
             item.target = self
@@ -300,9 +325,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         if let hotkey = settings.hotkeys[.insertWrapper] {
             info("Press \(hotkey.label) to insert empty wrapper")
         }
-        if !lastTranscript.isEmpty {
-            let short = lastTranscript.count > 40 ? lastTranscript.prefix(40) + "…" : Substring(lastTranscript)
-            action("Copy “\(short)”", #selector(copyLast))
+        if !recentTranscripts.isEmpty {
+            menu.addItem(.separator())
+            info("Recent dictations (click to copy)")
+            for text in recentTranscripts {
+                let oneLine = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+                let short = oneLine.count > 50 ? oneLine.prefix(50) + "…" : Substring(oneLine)
+                let item = NSMenuItem(title: String(short), action: #selector(copyTranscript(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = text
+                item.toolTip = text
+                menu.addItem(item)
+            }
+            action("Clear recent dictations", #selector(clearRecent))
+            menu.addItem(.separator())
         }
         // A text field in the menu, so the wrapper can be retyped without opening Settings.
         let field = NSTextField(string: settings.wrapTemplate)
@@ -355,16 +391,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         NSApp.terminate(nil)
     }
 
-    @objc private func copyLast() {
+    @objc private func clearRecent() { recentTranscripts = [] }
+
+    @objc private func chooseModel() { settings.chooseModelFile() }
+
+    @objc private func copyTranscript(_ item: NSMenuItem) {
+        guard let text = item.representedObject as? String else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(lastTranscript, forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     // An unfinished shortcut recording would otherwise leave every shortcut off.
-    func windowWillClose(_ notification: Notification) { ShortcutRecorder.shared.stop() }
+    func windowWillClose(_ notification: Notification) {
+        ShortcutRecorder.shared.stop()
+        settingsWindow = nil
+    }
     func applicationDidResignActive(_ notification: Notification) { ShortcutRecorder.shared.stop() }
 
     @objc private func openSettings() {
+        settings.refreshModelStatus()
         if settingsWindow == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
             window.title = "VoiceBar Settings"

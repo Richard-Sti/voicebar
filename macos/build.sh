@@ -9,7 +9,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Info.plist "$APP/Contents/"
 cp Icon/AppIcon.icns "$APP/Contents/Resources/"  # regenerate with Icon/make_icon.swift
-swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14" \
+WHISPER_FLAGS=$(./whisper.sh)
+# shellcheck disable=SC2086  # the flags are meant to split
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14" $WHISPER_FLAGS \
     Sources/*.swift -o "$APP/Contents/MacOS/VoiceBar"
 # macOS ties the Accessibility and Microphone grants to the signature. An ad-hoc
 # signature changes with every build, so sign with the local certificate
