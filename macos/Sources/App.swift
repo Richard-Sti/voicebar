@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     private var modelLoaded = false
     private static let releaseAfter: Duration = .seconds(600)
     private var lastLocalUse = 0
+    private var usage = UsageLog.load() { didSet { usage.save() } }
     /// Which service transcribed the last dictation, for the menu's status line.
     private var lastEngine = "Groq"
     /// Groq is skipped until then after it reports a rate limit.
@@ -180,7 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             state = .idle
             return
         }
-        let seconds = Double(pcm.count) / Double(2 * Recorder.sampleRate)
+        let seconds = Self.seconds(pcm)
         logger.notice("recorded \(seconds, format: .fixed(precision: 2), privacy: .public) s (\(String(describing: self.activeAction), privacy: .public)), peak \(peakLevel(pcm), privacy: .public)")
         guard seconds >= Self.minSeconds else {
             status = "Recording too short"
@@ -273,6 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                                 language: settings.language, prompt: settings.vocabulary)
                 let text = try await groq.transcribe(wav: wavData(pcm))
                 lastEngine = "Groq (\(settings.groqModel))"
+                usage.record(groq: true, seconds: Self.seconds(pcm))
                 logger.notice("Groq transcribed in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public) s")
                 return text
             } catch let error as Groq.Failure where error.status == 429 {
@@ -302,6 +304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         let start = Date()
         let text = try await whisper.transcribe(pcm16: pcm, language: settings.language, prompt: settings.vocabulary)
         lastEngine = "this Mac"
+        usage.record(groq: false, seconds: Self.seconds(pcm))
         logger.notice("transcribed locally in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public) s")
         return text
     }
@@ -395,6 +398,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
         info(status)
         info(transcriptionSummary)
+        usage.prune()
+        info(usage.summary())
         if !LocalModel.isInstalled() {
             action("Choose \(LocalModel.fileName)…", #selector(chooseModel))
         }
@@ -491,6 +496,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
         return "Groq (\(settings.groqModel)), then this Mac once its limit is reached"
     }
+
+    private static func seconds(_ pcm: Data) -> Double { Double(pcm.count) / Double(2 * Recorder.sampleRate) }
 
     private static func clock(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
 

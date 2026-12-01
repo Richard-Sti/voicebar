@@ -28,3 +28,46 @@ func emptyWrapper(_ template: String) -> (text: String, left: Int) {
     }
     return (wrap("", in: template), template[r.upperBound...].count)
 }
+
+/// Dictations transcribed in the last 24 hours, per service, so the menu can
+/// show how close Groq's daily limits (requests and audio seconds) are.
+struct UsageLog {
+    struct Entry: Codable, Equatable {
+        let date: Date
+        let groq: Bool
+        let seconds: Double
+    }
+    private(set) var entries: [Entry] = []
+
+    mutating func record(groq: Bool, seconds: Double, at date: Date = Date()) {
+        entries.append(Entry(date: date, groq: groq, seconds: seconds))
+        prune(now: date)
+    }
+
+    mutating func prune(now: Date = Date()) {
+        entries.removeAll { now.timeIntervalSince($0.date) > 24 * 3600 }
+    }
+
+    /// e.g. "Last 24 h: 12 via Groq (4.1 min audio) · 3 on this Mac"
+    func summary(now: Date = Date()) -> String {
+        let recent = entries.filter { now.timeIntervalSince($0.date) <= 24 * 3600 }
+        let groq = recent.filter(\.groq)
+        let minutes = groq.reduce(0) { $0 + $1.seconds } / 60
+        return String(format: "Last 24 h: %d via Groq (%.1f min audio) · %d on this Mac",
+                      groq.count, minutes, recent.count - groq.count)
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> UsageLog {
+        var log = UsageLog()
+        if let data = defaults.data(forKey: "usageLog"),
+           let entries = try? JSONDecoder().decode([Entry].self, from: data) {
+            log.entries = entries
+        }
+        log.prune()
+        return log
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(try? JSONEncoder().encode(entries), forKey: "usageLog")
+    }
+}

@@ -142,6 +142,17 @@ print("saved recording checks passed")
 let catalogueJSON = #"{"data":[{"id":"org/whisper-future"},{"id":"chat"},{"id":"whisper-old","active":false}]}"#
 let catalogue = try JSONDecoder().decode(Groq.Catalogue.self, from: Data(catalogueJSON.utf8))
 assert(catalogue.whisperIDs == ["org/whisper-future"])
+// The 24-hour counter splits services, sums Groq audio and forgets older dictations.
+let t0 = Date(timeIntervalSince1970: 1_000_000)
+var usage = UsageLog()
+usage.record(groq: true, seconds: 30, at: t0)
+usage.record(groq: true, seconds: 90, at: t0.addingTimeInterval(3600))
+usage.record(groq: false, seconds: 10, at: t0.addingTimeInterval(7200))
+assert(usage.summary(now: t0.addingTimeInterval(7200)) == "Last 24 h: 2 via Groq (2.0 min audio) · 1 on this Mac")
+assert(usage.summary(now: t0.addingTimeInterval(25 * 3600)) == "Last 24 h: 1 via Groq (1.5 min audio) · 1 on this Mac")
+usage.record(groq: false, seconds: 5, at: t0.addingTimeInterval(24.5 * 3600))
+assert(usage.entries.count == 3, "only the entry older than 24 h is dropped")
+
 assert(Groq.retryAfter("7.5") == 7.5 && Groq.retryAfter(" 60 ") == 60)
 assert(Groq.retryAfter(nil) == nil && Groq.retryAfter("Wed, 21 Oct 2026 07:28:00 GMT") == nil)
 
