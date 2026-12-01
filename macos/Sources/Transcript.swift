@@ -8,11 +8,38 @@ private let whisperStockPhrases: Set<String> = [
     "please subscribe", "bye", "subtitles by the amaraorg community",
 ]
 
-func isLikelyHallucination(_ transcript: String) -> Bool {
-    let normalised = transcript.lowercased()
+/// The subset nobody ends a real dictation with, so they are cut from its end too.
+private let whisperOutroPhrases: Set<String> = [
+    "thanks for watching", "thank you for watching", "thank you so much for watching",
+    "thanks for watching and see you next time", "please subscribe", "like and subscribe",
+    "please like and subscribe", "subtitles by the amaraorg community",
+]
+
+private func normalise(_ text: some StringProtocol) -> String {
+    text.lowercased()
         .filter { $0.isLetter || $0 == " " }
         .split(separator: " ").joined(separator: " ")
+}
+
+func isLikelyHallucination(_ transcript: String) -> Bool {
+    let normalised = normalise(transcript)
     return normalised.isEmpty || whisperStockPhrases.contains(normalised)
+}
+
+/// The transcript without the subtitle outros Whisper sometimes appends after
+/// real speech ("… values. Thanks for watching!"), and whether any were cut.
+func strippingOutro(_ transcript: String) -> (text: String, stripped: Bool) {
+    var text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    var stripped = false
+    while !text.isEmpty {
+        // The last sentence: everything after the last ".", "!" or "?" that ends an earlier one.
+        let body = text.dropLast()
+        let start = body.lastIndex(where: { ".!?".contains($0) }).map { body.index(after: $0) } ?? text.startIndex
+        guard whisperOutroPhrases.contains(normalise(text[start...])) else { break }
+        text = String(text[..<start]).trimmingCharacters(in: .whitespacesAndNewlines)
+        stripped = true
+    }
+    return (text, stripped)
 }
 
 /// `text` in place of the template's "..." (or "…"), or after the template if it has neither.

@@ -268,6 +268,25 @@ func peakLevel(_ pcm: Data) -> Int {
     }
 }
 
+/// 16 kHz mono 16-bit PCM without its leading and trailing silence (keeping
+/// `padding` seconds around the speech). A quiet tail is what Whisper most
+/// often turns into "Thanks for watching!".
+func trimmingSilence(_ pcm: Data, threshold: Int, padding: Double = 0.3,
+                     sampleRate: Int = Recorder.sampleRate) -> Data {
+    let samples = pcm.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+    let window = sampleRate / 50  // 20 ms
+    func loud(_ w: Int) -> Bool {
+        samples[(w * window)..<min(samples.count, (w + 1) * window)].contains { abs(Int($0)) >= threshold }
+    }
+    let windows = (samples.count + window - 1) / window
+    guard let first = (0..<windows).first(where: loud),
+          let last = (0..<windows).last(where: loud) else { return pcm }
+    let pad = Int(padding * Double(sampleRate))
+    let from = max(0, first * window - pad)
+    let to = min(samples.count, (last + 1) * window + pad)
+    return pcm.subdata(in: (2 * from)..<(2 * to))
+}
+
 /// Wraps 16 kHz mono 16-bit PCM in a WAV header.
 func wavData(_ pcm: Data, sampleRate: Int = Recorder.sampleRate) -> Data {
     var d = Data()

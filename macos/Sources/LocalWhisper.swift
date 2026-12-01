@@ -131,7 +131,10 @@ final class LocalWhisper: @unchecked Sendable {
         var params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
         params.n_threads = Int32(max(1, min(8, ProcessInfo.processInfo.activeProcessorCount - 2)))
         params.no_context = true  // each dictation stands alone
-        params.no_timestamps = true
+        // Timestamps let whisper.cpp resume each 30 s window where the speech it decoded
+        // ended; without them it jumps a whole window, so words after a hallucinated
+        // "Thanks for watching!" are lost. Only the segment text is read either way.
+        params.no_timestamps = false
         params.print_progress = false
         params.print_realtime = false
         params.print_timestamps = false

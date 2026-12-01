@@ -54,6 +54,24 @@ assert(isLikelyHallucination("  Thanks for watching!  "))
 assert(isLikelyHallucination(""))
 assert(!isLikelyHallucination("Thank you for the referee report."))
 assert(!isLikelyHallucination("The UKIDSS deficit is shallower."))
+// Subtitle outros are cut from the end of real speech; a closing "Thanks." is kept.
+assert(strippingOutro("Increase the spacing. Thanks for watching!") == ("Increase the spacing.", true))
+assert(strippingOutro("What are these values? Thank you for watching. Please subscribe.")
+    == ("What are these values?", true))
+assert(strippingOutro("Send it on Friday. Thanks.") == ("Send it on Friday. Thanks.", false))
+assert(strippingOutro("Thanks for watching!") == ("", true))
+assert(strippingOutro("We are thanks for watching closely") == ("We are thanks for watching closely", false))
+
+// Silence trimming keeps the speech plus padding and leaves all-quiet audio alone.
+func tone(_ seconds: Double, _ level: Int16) -> Data {
+    Data(repeating: 0, count: 0) + (0..<Int(seconds * 16000)).flatMap { i in
+        withUnsafeBytes(of: (i % 2 == 0 ? level : -level).littleEndian) { Array($0) }
+    }
+}
+let padded = tone(2, 10) + tone(1, 3000) + tone(3, 10)
+let trimmed = trimmingSilence(padded, threshold: 500)
+assert(abs(Double(trimmed.count) / 32000 - 1.6) < 0.05, "trimmed to \(Double(trimmed.count) / 32000) s")
+assert(trimmingSilence(tone(1, 10), threshold: 500) == tone(1, 10))
 
 // Empty insertion lands where typing should begin, including Unicode suffixes.
 assert(emptyWrapper("\\rs{...}") == ("\\rs{}", 1))

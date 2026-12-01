@@ -211,7 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         func keep() -> String { isRetry ? "recording kept" : saveRecovery(wavData(pcm), action: action) }
         let text: String
         do {
-            text = try await transcribe(pcm)
+            text = try await transcribeChecked(trimmingSilence(pcm, threshold: Self.silencePeak))
         } catch {
             fail("Transcription failed: \(error.localizedDescription); \(keep())")
             // Without the weights, the audio stays on the Mac until they are chosen.
@@ -264,16 +264,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     private var useGroq: Bool { settings.groqFirst && !settings.groqKey.isEmpty && Date() >= groqPausedUntil }
 
+    /// The transcript without Whisper's subtitle outros. When Whisper produced one
+    /// ("… Thanks for watching!"), which can also stand in for the words it skipped,
+    /// the clip is transcribed once more with another model (Groq) or without the
+    /// vocabulary prompt (this Mac), and the fuller of the two cleaned results is kept.
+    private func transcribeChecked(_ pcm: Data) async throws -> String {
+        let first = try await transcribe(pcm)
+        let (text, outro) = strippingOutro(first)
+        let fillerOnly = !first.isEmpty && isLikelyHallucination(first) && Self.seconds(pcm) >= 2
+        guard outro || fillerOnly else { return text }
+        logger.notice("Whisper filler in “\(first, privacy: .public)”; transcribing again")
+        status = "Whisper added “\(first.suffix(30))”; transcribing again…"
+        guard let again = try? await transcribe(pcm, retry: true) else { return text }
+        let retried = strippingOutro(again).text
+        logger.notice("retry gave “\(again, privacy: .public)”")
+        if isLikelyHallucination(retried) { return text }
+        return isLikelyHallucination(text) || retried.count > text.count ? retried : text
+    }
+
+    /// A different Groq Whisper model for a second attempt.
+    private static func otherGroqModel(_ model: String) -> String {
+        model.contains("turbo") ? "whisper-large-v3" : "whisper-large-v3-turbo"
+    }
+
     /// Groq when allowed, otherwise (or when Groq fails) the model on this Mac.
-    private func transcribe(_ pcm: Data) async throws -> String {
+    private func transcribe(_ pcm: Data, retry: Bool = false) async throws -> String {
         if useGroq {
+            let model = retry ? Self.otherGroqModel(settings.groqModel) : settings.groqModel
             status = "Transcribing with Groq…"
             let start = Date()
             do {
-                let groq = Groq(apiKey: settings.groqKey, model: settings.groqModel,
+                let groq = Groq(apiKey: settings.groqKey, model: model,
                                 language: settings.language, prompt: settings.vocabulary)
                 let text = try await groq.transcribe(wav: wavData(pcm))
-                lastEngine = "Groq (\(settings.groqModel))"
+                lastEngine = "Groq (\(model))"
                 usage.record(groq: true, seconds: Self.seconds(pcm))
                 logger.notice("Groq transcribed in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public) s")
                 return text
@@ -287,10 +311,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 logger.error("Groq failed, using local model: \(error.localizedDescription, privacy: .public)")
             }
         }
-        return try await transcribeLocally(pcm)
+        // A long initial prompt is itself a known trigger for Whisper's filler, so the retry drops it.
+        return try await transcribeLocally(pcm, prompt: retry ? "" : settings.vocabulary)
     }
 
-    private func transcribeLocally(_ pcm: Data) async throws -> String {
+    private func transcribeLocally(_ pcm: Data, prompt: String) async throws -> String {
         guard LocalModel.isInstalled() else { throw WhisperError("\(LocalModel.name) weights missing") }
         lastLocalUse += 1
         defer { scheduleRelease() }
@@ -302,7 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
         status = "Transcribing on this Mac…"
         let start = Date()
-        let text = try await whisper.transcribe(pcm16: pcm, language: settings.language, prompt: settings.vocabulary)
+        let text = try await whisper.transcribe(pcm16: pcm, language: settings.language, prompt: prompt)
         lastEngine = "this Mac"
         usage.record(groq: false, seconds: Self.seconds(pcm))
         logger.notice("transcribed locally in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public) s")
