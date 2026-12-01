@@ -41,11 +41,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         didSet { UserDefaults.standard.set(recentTranscripts, forKey: "recentTranscripts") }
     }
     private static let recentCount = 10
-    private let whisper = LocalWhisper.shared
-    /// Set after the first dictation loads the weights; later ones reuse them.
-    private var modelLoaded = false
     private var status = "Ready" { didSet { logger.notice("status: \(self.status, privacy: .public)") } }
 
+    private let whisper = LocalWhisper.shared
+    /// Set after a dictation loads the weights; later ones reuse them until idle.
+    private var modelLoaded = false
+    private static let releaseAfter: Duration = .seconds(600)
+    private var lastLocalUse = 0
+    /// Which service transcribed the last dictation, for the menu's status line.
+    private var lastEngine = "Groq"
+    /// Groq is skipped until then after it reports a rate limit.
+    private var groqPausedUntil = UserDefaults.standard.object(forKey: "groqPausedUntil") as? Date ?? .distantPast {
+        didSet { UserDefaults.standard.set(groqPausedUntil, forKey: "groqPausedUntil") }
+    }
     private let saved = SavedRecordings()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -79,6 +87,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         if !LocalModel.isInstalled() {
             status = "\(LocalModel.name) weights missing"
             openSettings()
+        } else if settings.groqFirst, settings.groqKey.isEmpty {
+            status = "Add a Groq API key in Settings, or choose “This Mac only”"
         }
         logger.notice("""
             started; accessibility=\(AXIsProcessTrusted(), privacy: .public) \
@@ -86,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             """)
     }
 
-    func applicationWillTerminate(_ notification: Notification) { whisper.unload() }
+    func applicationWillTerminate(_ notification: Notification) { whisper.shutdown() }
 
     // MARK: - Shortcuts
 
@@ -198,27 +208,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                          isRetry: Bool = false) async -> Bool {
         // A retried recording is already on disk and stays there until it succeeds.
         func keep() -> String { isRetry ? "recording kept" : saveRecovery(wavData(pcm), action: action) }
-        // The audio never leaves the Mac: without the weights it is kept for later.
-        guard LocalModel.isInstalled() else {
-            fail("\(LocalModel.name) weights missing; \(keep())")
-            settings.chooseModelFile()
-            return false
-        }
         let text: String
         do {
-            if !modelLoaded {
-                status = "Loading \(LocalModel.name)…"
-                let seconds = try await whisper.load()
-                logger.notice("loaded model in \(seconds, format: .fixed(precision: 1), privacy: .public) s")
-                modelLoaded = true
-            }
-            status = "Transcribing…"
-            let start = Date()
-            text = try await whisper.transcribe(pcm16: pcm, language: settings.language,
-                                                prompt: settings.vocabulary)
-            logger.notice("transcribed in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public) s")
+            text = try await transcribe(pcm)
         } catch {
             fail("Transcription failed: \(error.localizedDescription); \(keep())")
+            // Without the weights, the audio stays on the Mac until they are chosen.
+            if !LocalModel.isInstalled() { settings.chooseModelFile() }
             return false
         }
         guard !isLikelyHallucination(text) else {
@@ -259,16 +255,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             Typer.press(Typer.returnKey)
             continuingIn = nil
         }
-        status = "Ready"
+        status = "Ready · last dictation via \(lastEngine)"
         return true
     }
 
-    // MARK: - Services
+    // MARK: - Transcription
+
+    private var useGroq: Bool { settings.groqFirst && !settings.groqKey.isEmpty && Date() >= groqPausedUntil }
+
+    /// Groq when allowed, otherwise (or when Groq fails) the model on this Mac.
+    private func transcribe(_ pcm: Data) async throws -> String {
+        if useGroq {
+            status = "Transcribing with Groq…"
+            let start = Date()
+            do {
+                let groq = Groq(apiKey: settings.groqKey, language: settings.language, prompt: settings.vocabulary)
+                let text = try await groq.transcribe(wav: wavData(pcm))
+                lastEngine = "Groq"
+                logger.notice("Groq transcribed in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public) s")
+                return text
+            } catch let error as Groq.Failure where error.status == 429 {
+                // Rate limited: stay local until Groq says to retry (an hour if it does not say).
+                groqPausedUntil = Date().addingTimeInterval(error.retryAfter ?? 3600)
+                logger.notice("Groq rate limit; local until \(self.groqPausedUntil, privacy: .public)")
+                updateIcon()
+            } catch {
+                // Offline, a bad key or a server error: this clip goes local, the next tries Groq again.
+                logger.error("Groq failed, using local model: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        return try await transcribeLocally(pcm)
+    }
+
+    private func transcribeLocally(_ pcm: Data) async throws -> String {
+        guard LocalModel.isInstalled() else { throw WhisperError("\(LocalModel.name) weights missing") }
+        lastLocalUse += 1
+        defer { scheduleRelease() }
+        if !modelLoaded {
+            status = "Loading \(LocalModel.name)…"
+            let seconds = try await whisper.load()
+            logger.notice("loaded model in \(seconds, format: .fixed(precision: 1), privacy: .public) s")
+            modelLoaded = true
+        }
+        status = "Transcribing on this Mac…"
+        let start = Date()
+        let text = try await whisper.transcribe(pcm16: pcm, language: settings.language, prompt: settings.vocabulary)
+        lastEngine = "this Mac"
+        logger.notice("transcribed locally in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public) s")
+        return text
+    }
+
+    /// Frees the model's ~3.5 GB once it has gone unused for a while.
+    private func scheduleRelease() {
+        let use = lastLocalUse
+        Task {
+            try? await Task.sleep(for: Self.releaseAfter)
+            guard use == lastLocalUse, modelLoaded else { return }
+            await whisper.release()
+            // A dictation that started meanwhile has bumped lastLocalUse and reloads it itself.
+            if use == lastLocalUse { modelLoaded = false }
+            logger.notice("released the local model after idling")
+        }
+    }
+
+    // MARK: - Saved recordings
 
     /// Keeps the audio for “Transcribe saved recording”; returns the status to show.
     private func saveRecovery(_ wav: Data, action: Action) -> String {
         do {
-            try saved.save(wav, action: action.rawValue)
+            try saved.save(wav, action: action)
         } catch {
             return "recording could not be saved (\(error.localizedDescription))"
         }
@@ -276,11 +331,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     }
 
     /// Moves the single recording older versions kept into the saved-recordings folder.
+    // ponytail: drop once every install has launched this version.
     private func migrateOldRecovery() {
         let old = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("VoiceBar/failed-recording.wav")
         guard let wav = try? Data(contentsOf: old) else { return }
-        let action = UserDefaults.standard.integer(forKey: "recoveryAction")
+        let action = Action(rawValue: UserDefaults.standard.integer(forKey: "recoveryAction")) ?? .record
         if (try? saved.save(wav, action: action)) != nil { try? FileManager.default.removeItem(at: old) }
         UserDefaults.standard.removeObject(forKey: "recoveryAction")
     }
@@ -294,11 +350,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             return
         }
         let target = NSWorkspace.shared.frontmostApplication
-        let action = Action(rawValue: next.action) ?? .record
         state = .processing
         Task {
             // Deleted only once transcribed, so quitting midway keeps it.
-            if await process(pcm, action: action, target: target, isRetry: true) {
+            if await process(pcm, action: next.action, target: target, isRetry: true) {
                 try? FileManager.default.removeItem(at: next.file)
             }
             state = .idle
@@ -321,6 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "VoiceBar")
         button.contentTintColor = tint
+        button.toolTip = "VoiceBar: \(transcriptionSummary)"
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -337,7 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
 
         info(status)
-        info("Local · \(LocalModel.name)")
+        info(transcriptionSummary)
         if !LocalModel.isInstalled() {
             action("Choose \(LocalModel.fileName)…", #selector(chooseModel))
         }
@@ -425,6 +481,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     }
 
     @objc private func clearRecent() { recentTranscripts = [] }
+
+    private var transcriptionSummary: String {
+        guard settings.groqFirst else { return "Transcribing on this Mac (\(LocalModel.name))" }
+        guard !settings.groqKey.isEmpty else { return "No Groq key: transcribing on this Mac" }
+        if Date() < groqPausedUntil {
+            return "Groq limit reached: on this Mac until \(Self.clock(groqPausedUntil))"
+        }
+        return "Groq, then this Mac once its limit is reached"
+    }
+
+    private static func clock(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
 
     @objc private func chooseModel() { settings.chooseModelFile() }
 

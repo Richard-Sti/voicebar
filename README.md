@@ -1,6 +1,6 @@
 # VoiceBar
 
-Menu-bar dictation for macOS using Whisper Large V3, run locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on the Mac's GPU. Press a shortcut, speak, and the text is pasted into the focused window. Audio never leaves the Mac.
+Menu-bar dictation for macOS using Whisper Large V3: on [Groq](https://console.groq.com) until its free-tier limit is reached, then locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on the Mac's GPU. Press a shortcut, speak, and the text is pasted into the focused window.
 
 Originally a fork of [williamjameshandley/linux-voice](https://github.com/williamjameshandley/linux-voice) by Will Handley; now developed independently.
 
@@ -15,7 +15,7 @@ macos/build.sh                 # builds and installs ~/Applications/VoiceBar.app
 open ~/Applications/VoiceBar.app
 ```
 
-Then download the model weights once (3.1 GB) and check them against the [published SHA-256](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v3.bin):
+Then download the local model's weights once (3.1 GB) and check them against the [published SHA-256](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v3.bin):
 
 ```bash
 mkdir -p ~/Library/Application\ Support/VoiceBar/Models && cd "$_"
@@ -26,8 +26,9 @@ echo "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2  ggml-lar
 
 The weights stay outside the app, so rebuilding does not download them again. If they are missing, VoiceBar keeps the recording and asks for the file instead (it verifies the checksum before using it).
 
-1. Allow VoiceBar under System Settings › Privacy & Security › **Accessibility** (needed to paste) and **Microphone**.
-2. Optionally turn on **Launch at login**.
+1. Open **Settings** from the menu-bar microphone and enter a Groq API key ([free](https://console.groq.com)), or choose **This Mac only** to keep all audio on the Mac.
+2. Allow VoiceBar under System Settings › Privacy & Security › **Accessibility** (needed to paste) and **Microphone**.
+3. Optionally turn on **Launch at login**.
 
 ### Keeping permissions across rebuilds
 
@@ -74,10 +75,11 @@ By default a dictation shortcut starts recording and pressing it again stops; Se
 - **Spoken language:** choose **English** or **Czech** at the top of the microphone menu; the tick marks the current choice. Settings also offers automatic detection.
 - **Keep microphone ready** keeps the mic open between recordings so the first word is never clipped.
 - **Bluetooth headphones:** VoiceBar records from the Mac's built-in microphone when the default input is a Bluetooth headset, since opening the headset's microphone switches it to its call profile and degrades whatever is playing. Other inputs are used as they are.
-- **Model loading:** the first dictation after launch loads the weights (a second or two once they are in the file cache, longer straight after a reboot); later dictations reuse them.
+- **Groq, then this Mac:** dictations go to Groq first. When Groq refuses one for its rate limit, that dictation and every one after it run on the Mac until the time Groq gives for retrying (an hour if it gives none). Without a network, or if Groq fails otherwise, single dictations run locally. The top of the menu says which one transcribed the last dictation and which mode is active.
+- **Memory:** the local model takes about 3.5 GB while loaded. It loads on the first local dictation (a second or two once the file is cached, longer after a reboot) and is released after 10 minutes unused.
 - **Recovery:** if a transcription fails or the weights are missing, the audio is kept on disk and the menu offers to retry it.
 
-Settings live in the app's preferences.
+The Groq key lives in the Keychain; other settings in the app's preferences.
 
 ## Troubleshooting
 
@@ -90,6 +92,7 @@ Settings live in the app's preferences.
 macos/check.sh             # offline self-check
 macos/check.sh --mic       # also test recording
 macos/check.sh --model     # also transcribe speech from `say` with the local weights
+macos/check.sh --groq      # also transcribe it on Groq (key from ~/.config/voicebar/config.toml)
 ```
 
 ## Python script (legacy)

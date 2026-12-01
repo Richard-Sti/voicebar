@@ -1,8 +1,8 @@
 #!/bin/bash
 # Fetches whisper.cpp at a pinned release and builds it as static libraries
 # with Metal (shaders embedded, compiled at run time, so the Command Line Tools
-# suffice). Installs headers and libraries to build/whisper; a no-op once built.
-# Then prints the swiftc flags that link it (relative to macos/).
+# suffice). Installs headers and libraries to build/whisper-<arch>, once, and
+# prints the swiftc flags that link them (relative to macos/).
 set -euo pipefail
 cd "$(dirname "$0")"
 

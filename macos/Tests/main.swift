@@ -1,12 +1,13 @@
 // Self-check for the parts of VoiceBar that run without a GUI.
-// Run: ./check.sh [--indicator] [--mic] [--model]
+// Run: ./check.sh [--indicator] [--mic] [--model] [--groq]
 //   --indicator checks the floating dot in a logged-in graphical session
 //   --mic      records 1.5 s through the Recorder and checks the pre-roll
 //   --model    transcribes speech from `say` with the local Large V3 weights, twice
+//   --groq     transcribes speech from `say` on Groq, with the key in config.toml
 import AVFoundation
 import Cocoa
 
-let known: Set = ["--indicator", "--mic", "--model"]
+let known: Set = ["--indicator", "--mic", "--model", "--groq"]
 if let unknown = CommandLine.arguments.dropFirst().first(where: { !known.contains($0) }) {
     fatalError("unknown option \(unknown)")
 }
@@ -129,14 +130,17 @@ print("model file checks passed")
 let savedDir = FileManager.default.temporaryDirectory.appendingPathComponent("voicebar-saved-\(UUID().uuidString)")
 let queue = SavedRecordings(directory: savedDir)
 let first = wavData(Data(repeating: 1, count: 3200)), second = wavData(Data(repeating: 2, count: 3200))
-try queue.save(first, action: 2, at: Date(timeIntervalSince1970: 1_000))
-try queue.save(second, action: 0, at: Date(timeIntervalSince1970: 2_000))
-assert(queue.all().map(\.action) == [2, 0], "oldest first, each with its own action")
+try queue.save(first, action: .submit, at: Date(timeIntervalSince1970: 1_000))
+try queue.save(second, action: .record, at: Date(timeIntervalSince1970: 2_000))
+assert(queue.all().map(\.action) == [.submit, .record], "oldest first, each with its own action")
 assert(SavedRecordings.pcm(of: queue.all()[0].file) == first.dropFirst(44))
 try Data(count: 45).write(to: savedDir.appendingPathComponent("0-x-a0.wav"))
 assert(SavedRecordings.pcm(of: savedDir.appendingPathComponent("0-x-a0.wav")) == nil, "truncated file rejected")
 try FileManager.default.removeItem(at: savedDir)
 print("saved recording checks passed")
+
+assert(Groq.retryAfter("7.5") == 7.5 && Groq.retryAfter(" 60 ") == 60)
+assert(Groq.retryAfter(nil) == nil && Groq.retryAfter("Wed, 21 Oct 2026 07:28:00 GMT") == nil)
 
 /// Speech synthesised by `say` as 16 kHz mono 16-bit PCM, the Recorder's format.
 func spoken(_ text: String) throws -> Data {
@@ -175,7 +179,25 @@ if CommandLine.arguments.contains("--model") {
         done.signal()
     }
     done.wait()
-    engine.unload()  // before exit, or ggml aborts and hides the result
+    engine.shutdown()  // before exit, or ggml aborts and hides the result
     if let failure { print("model check FAILED: \(failure)"); exit(1) }
     print("model checks passed")
+}
+
+if CommandLine.arguments.contains("--groq") {
+    guard let key = Config.load().string("transcription", "api_key") else { fatalError("no api_key in config.toml") }
+    let sentence = "Send the referee report on Friday."
+    let wav = wavData(try spoken(sentence))
+    let done = DispatchSemaphore(value: 0)
+    Task {
+        do {
+            let text = try await Groq(apiKey: key, language: "en", prompt: "").transcribe(wav: wav)
+            print("groq check: \"\(text)\"")
+        } catch {
+            print("groq check FAILED: \(error.localizedDescription)")
+            exit(1)
+        }
+        done.signal()
+    }
+    done.wait()
 }

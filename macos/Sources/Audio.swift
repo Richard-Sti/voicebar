@@ -290,22 +290,22 @@ struct SavedRecordings {
 
     /// Saves under a sortable name that also records the shortcut's action.
     @discardableResult
-    func save(_ wav: Data, action: Int, at date: Date = Date()) throws -> URL {
+    func save(_ wav: Data, action: Action, at date: Date = Date()) throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let stamp = String(format: "%015.0f", date.timeIntervalSince1970 * 1000)
-        let file = directory.appendingPathComponent("\(stamp)-\(UUID().uuidString.prefix(8))-a\(action).wav")
+        let file = directory.appendingPathComponent("\(stamp)-\(UUID().uuidString.prefix(8))-a\(action.rawValue).wav")
         try wav.write(to: file, options: .atomic)
         return file
     }
 
     /// Saved recordings, oldest first, with the action each was dictated with.
-    func all() -> [(file: URL, action: Int)] {
+    func all() -> [(file: URL, action: Action)] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "wav" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
             .map { file in
                 let tag = file.deletingPathExtension().lastPathComponent.split(separator: "-").last ?? ""
-                return (file, tag.hasPrefix("a") ? Int(tag.dropFirst()) ?? 0 : 0)
+                return (file, Int(tag.dropFirst()).flatMap(Action.init(rawValue:)) ?? .record)
             }
     }
 

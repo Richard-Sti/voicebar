@@ -3,7 +3,7 @@ import Security
 import ServiceManagement
 import SwiftUI
 
-/// Clears login Keychain items left by older versions.
+/// The Groq API key lives in the login Keychain, not in a config file.
 enum Keychain {
     private static let service = "com.rstiskalek.voicebar"
 
@@ -11,6 +11,17 @@ enum Keychain {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
          kSecAttrAccount as String: account]
+    }
+
+    static func get(_ account: String) -> String {
+        var q = query(account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else {
+            return ""
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     static func set(_ account: String, _ value: String) {
@@ -22,7 +33,7 @@ enum Keychain {
     }
 }
 
-/// User settings, kept in UserDefaults.
+/// User settings: options in UserDefaults, the Groq key in the Keychain.
 @MainActor
 final class Settings: ObservableObject {
     static let shared = Settings()
@@ -38,6 +49,9 @@ final class Settings: ObservableObject {
         didSet { defaults.set(keepMicReady, forKey: "keepMicReady"); onAudioChange() }
     }
     @Published var holdToTalk: Bool { didSet { defaults.set(holdToTalk, forKey: "holdToTalk") } }
+    /// Groq first, the local model once Groq's limit is reached; otherwise local only.
+    @Published var groqFirst: Bool { didSet { defaults.set(groqFirst, forKey: "groqFirst") } }
+    @Published var groqKey: String { didSet { Keychain.set("transcription", groqKey) } }
     /// Whether the Large V3 weights are in Application Support.
     @Published private(set) var modelInstalled = LocalModel.isInstalled()
     @Published private(set) var modelMessage = ""
@@ -60,10 +74,9 @@ final class Settings: ObservableObject {
     private init() {
         Settings.importPythonConfigOnce()
         let d = UserDefaults.standard
-        // ponytail: leftovers of removed features (correct/delete shortcuts, cloud
-        // transcription and its API key); drop this once every install has run it.
+        // ponytail: leftovers of removed features (correct/delete shortcuts, OpenAI and
+        // the Groq model choice); drop this once every install has run it.
         Keychain.set("anthropic", "")
-        Keychain.set("transcription", "")
         ["hotkey.edit", "hotkey.delete", "claudeModel", "provider", "groqModel"].forEach { d.removeObject(forKey: $0) }
         // Added after the config import, so existing installs get the default once.
         if !d.bool(forKey: "seededBracketHotkey") {
@@ -83,6 +96,10 @@ final class Settings: ObservableObject {
         holdToTalk = d.object(forKey: "holdToTalk") as? Bool ?? false  // default: tap to start and stop
         keepMicReady = d.bool(forKey: "keepMicReady")
         language = d.string(forKey: "language") ?? "en"
+        groqFirst = d.object(forKey: "groqFirst") as? Bool ?? true
+        // An empty Keychain falls back to the key in the Python tool's config.
+        let key = Keychain.get("transcription")
+        groqKey = key.isEmpty ? Config.load().string("transcription", "api_key") ?? "" : key
         vocabulary = d.string(forKey: "vocabulary") ?? ""
         wrapTemplate = d.string(forKey: "wrapTemplate") ?? "[...]"
         launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -91,7 +108,7 @@ final class Settings: ObservableObject {
     /// Asks for ggml-large-v3.bin, checks it against the published SHA-256 and
     /// copies it into Application Support. Nothing leaves the Mac.
     func chooseModelFile() {
-        modelInstalled = LocalModel.isInstalled()
+        refreshModelStatus()
         guard !importing else { return }
         let panel = NSOpenPanel()
         panel.title = "Choose \(LocalModel.fileName)"
@@ -103,15 +120,16 @@ final class Settings: ObservableObject {
         guard panel.runModal() == .OK, let file = panel.url else { return }
         modelMessage = "Checking \(file.lastPathComponent)…"
         importing = true
-        Task.detached(priority: .userInitiated) {
-            let result = Result { try LocalModel.importFile(file) }
-            await MainActor.run {
-                self.importing = false
-                self.modelInstalled = LocalModel.isInstalled()
-                switch result {
-                case .success: self.modelMessage = ""
-                case .failure(let error): self.modelMessage = error.localizedDescription
-                }
+        Task {
+            // Hashing 3 GB takes a few seconds, so it runs off the main thread.
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try LocalModel.importFile(file) }
+            }.value
+            importing = false
+            refreshModelStatus()
+            switch result {
+            case .success: modelMessage = ""
+            case .failure(let error): modelMessage = error.localizedDescription
             }
         }
     }
@@ -244,7 +262,14 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                LabeledContent("Model", value: "Local · \(LocalModel.name)")
+                Picker("Transcribe with", selection: $settings.groqFirst) {
+                    Text("Groq, then this Mac once Groq’s limit is reached").tag(true)
+                    Text("This Mac only").tag(false)
+                }
+                if settings.groqFirst {
+                    SecureField("Groq API key", text: $settings.groqKey)
+                }
+                LabeledContent("Local model", value: LocalModel.name)
                 // Always offered, so a damaged file of the right size can be replaced.
                 LabeledContent(settings.modelInstalled ? "Weights" : "Weights missing") {
                     Button("Choose \(LocalModel.fileName)…") { settings.chooseModelFile() }
@@ -258,7 +283,7 @@ struct SettingsView: View {
             } header: {
                 Text("Transcription")
             } footer: {
-                Text("Whisper reads only the last ~220 tokens of the hint (about 50 terms); a short sentence naming the terms works better than a bare list.")
+                Text("The local model takes about 3.5 GB of memory while loaded and is released after 10 minutes unused. Whisper reads only the last ~220 tokens of the vocabulary hint (about 50 terms); a short sentence naming the terms works better than a bare list.")
                     .foregroundStyle(.secondary)
             }
             Section {
