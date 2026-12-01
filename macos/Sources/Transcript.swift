@@ -26,20 +26,25 @@ func isLikelyHallucination(_ transcript: String) -> Bool {
     return normalised.isEmpty || whisperStockPhrases.contains(normalised)
 }
 
-/// The transcript without the subtitle outros Whisper sometimes appends after
-/// real speech ("… values. Thanks for watching!"), and whether any were cut.
-func strippingOutro(_ transcript: String) -> (text: String, stripped: Bool) {
-    var text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-    var stripped = false
-    while !text.isEmpty {
-        // The last sentence: everything after the last ".", "!" or "?" that ends an earlier one.
-        let body = text.dropLast()
-        let start = body.lastIndex(where: { ".!?".contains($0) }).map { body.index(after: $0) } ?? text.startIndex
-        guard whisperOutroPhrases.contains(normalise(text[start...])) else { break }
-        text = String(text[..<start]).trimmingCharacters(in: .whitespacesAndNewlines)
-        stripped = true
+/// The transcript without the subtitle outros Whisper sometimes produces from a
+/// quiet stretch ("… values. Thanks for watching!"), wherever they fall, and
+/// whether any were cut.
+func strippingOutros(_ transcript: String) -> (text: String, stripped: Bool) {
+    // Sentences end at ".", "!" or "?" followed by a space or the end.
+    var sentences: [Substring] = []
+    var start = transcript.startIndex
+    for i in transcript.indices where ".!?".contains(transcript[i]) {
+        let next = transcript.index(after: i)
+        if next == transcript.endIndex || transcript[next].isWhitespace {
+            sentences.append(transcript[start..<next])
+            start = next
+        }
     }
-    return (text, stripped)
+    sentences.append(transcript[start...])
+    let kept = sentences.filter { !whisperOutroPhrases.contains(normalise($0)) }
+    let text = kept.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }.joined(separator: " ")
+    return (text, kept.count < sentences.count)
 }
 
 /// `text` in place of the template's "..." (or "…"), or after the template if it has neither.

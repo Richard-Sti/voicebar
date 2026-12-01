@@ -270,13 +270,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     /// vocabulary prompt (this Mac), and the fuller of the two cleaned results is kept.
     private func transcribeChecked(_ pcm: Data) async throws -> String {
         let first = try await transcribe(pcm)
-        let (text, outro) = strippingOutro(first)
+        let (text, outro) = strippingOutros(first)
         let fillerOnly = !first.isEmpty && isLikelyHallucination(first) && Self.seconds(pcm) >= 2
         guard outro || fillerOnly else { return text }
         logger.notice("Whisper filler in “\(first, privacy: .public)”; transcribing again")
         status = "Whisper added “\(first.suffix(30))”; transcribing again…"
         guard let again = try? await transcribe(pcm, retry: true) else { return text }
-        let retried = strippingOutro(again).text
+        let retried = strippingOutros(again).text
         logger.notice("retry gave “\(again, privacy: .public)”")
         if isLikelyHallucination(retried) { return text }
         return isLikelyHallucination(text) || retried.count > text.count ? retried : text

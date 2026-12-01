@@ -54,13 +54,15 @@ assert(isLikelyHallucination("  Thanks for watching!  "))
 assert(isLikelyHallucination(""))
 assert(!isLikelyHallucination("Thank you for the referee report."))
 assert(!isLikelyHallucination("The UKIDSS deficit is shallower."))
-// Subtitle outros are cut from the end of real speech; a closing "Thanks." is kept.
-assert(strippingOutro("Increase the spacing. Thanks for watching!") == ("Increase the spacing.", true))
-assert(strippingOutro("What are these values? Thank you for watching. Please subscribe.")
+// Subtitle outros are cut wherever they fall; a closing "Thanks." is kept.
+assert(strippingOutros("Increase the spacing. Thanks for watching!") == ("Increase the spacing.", true))
+assert(strippingOutros("What are these values? Thank you for watching. Please subscribe.")
     == ("What are these values?", true))
-assert(strippingOutro("Send it on Friday. Thanks.") == ("Send it on Friday. Thanks.", false))
-assert(strippingOutro("Thanks for watching!") == ("", true))
-assert(strippingOutro("We are thanks for watching closely") == ("We are thanks for watching closely", false))
+assert(strippingOutros("Fix slide 3. Thanks for watching! Then slide 4.") == ("Fix slide 3. Then slide 4.", true))
+assert(strippingOutros("Send it on Friday. Thanks.") == ("Send it on Friday. Thanks.", false))
+assert(strippingOutros("Thanks for watching!") == ("", true))
+assert(strippingOutros("We are thanks for watching closely") == ("We are thanks for watching closely", false))
+assert(strippingOutros("Version 2.5 is out.") == ("Version 2.5 is out.", false))
 
 // Silence trimming keeps the speech plus padding and leaves all-quiet audio alone.
 func tone(_ seconds: Double, _ level: Int16) -> Data {
@@ -72,6 +74,13 @@ let padded = tone(2, 10) + tone(1, 3000) + tone(3, 10)
 let trimmed = trimmingSilence(padded, threshold: 500)
 assert(abs(Double(trimmed.count) / 32000 - 1.6) < 0.05, "trimmed to \(Double(trimmed.count) / 32000) s")
 assert(trimmingSilence(tone(1, 10), threshold: 500) == tone(1, 10))
+// A 10 s break to think mid-dictation shrinks to 0.8 s: 0.3 + 1 + 0.8 + 1 + 0.3 s.
+let paused = tone(2, 10) + tone(1, 3000) + tone(10, 10) + tone(1, 3000) + tone(3, 10)
+let tightened = trimmingSilence(paused, threshold: 500)
+assert(abs(Double(tightened.count) / 32000 - 3.4) < 0.05, "tightened to \(Double(tightened.count) / 32000) s")
+// A short pause between words is left as it is.
+let shortPause = tone(1, 3000) + tone(0.5, 10) + tone(1, 3000)
+assert(trimmingSilence(shortPause, threshold: 500) == shortPause)
 
 // Empty insertion lands where typing should begin, including Unicode suffixes.
 assert(emptyWrapper("\\rs{...}") == ("\\rs{}", 1))

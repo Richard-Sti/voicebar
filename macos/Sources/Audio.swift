@@ -268,23 +268,43 @@ func peakLevel(_ pcm: Data) -> Int {
     }
 }
 
-/// 16 kHz mono 16-bit PCM without its leading and trailing silence (keeping
-/// `padding` seconds around the speech). A quiet tail is what Whisper most
-/// often turns into "Thanks for watching!".
-func trimmingSilence(_ pcm: Data, threshold: Int, padding: Double = 0.3,
+/// 16 kHz mono 16-bit PCM with its silence tightened: `padding` seconds kept
+/// before the first and after the last speech, and pauses within it (a break to
+/// think) cut to `pause` seconds. Quiet stretches are what Whisper most often
+/// turns into "Thanks for watching!". All-quiet audio is returned unchanged.
+func trimmingSilence(_ pcm: Data, threshold: Int, padding: Double = 0.3, pause: Double = 0.8,
                      sampleRate: Int = Recorder.sampleRate) -> Data {
     let samples = pcm.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
     let window = sampleRate / 50  // 20 ms
-    func loud(_ w: Int) -> Bool {
+    let windows = (samples.count + window - 1) / window
+    let loud = (0..<windows).map { w in
         samples[(w * window)..<min(samples.count, (w + 1) * window)].contains { abs(Int($0)) >= threshold }
     }
-    let windows = (samples.count + window - 1) / window
-    guard let first = (0..<windows).first(where: loud),
-          let last = (0..<windows).last(where: loud) else { return pcm }
-    let pad = Int(padding * Double(sampleRate))
-    let from = max(0, first * window - pad)
-    let to = min(samples.count, (last + 1) * window + pad)
-    return pcm.subdata(in: (2 * from)..<(2 * to))
+    guard let first = loud.firstIndex(of: true), let last = loud.lastIndex(of: true) else { return pcm }
+    let padWindows = Int(padding * 50), pauseWindows = Int(pause * 50)
+    var keep = [Range<Int>]()  // window ranges
+    var w = max(0, first - padWindows)
+    var runStart: Int?
+    var segmentStart = w
+    while w <= last {
+        if loud[w] {
+            if let quiet = runStart, w - quiet > pauseWindows {
+                // Keep half the allowed pause on each side of the cut.
+                keep.append(segmentStart..<(quiet + pauseWindows / 2))
+                segmentStart = w - pauseWindows / 2
+            }
+            runStart = nil
+        } else if runStart == nil {
+            runStart = w
+        }
+        w += 1
+    }
+    keep.append(segmentStart..<min(windows, last + 1 + padWindows))
+    var out = Data()
+    for r in keep {
+        out.append(pcm.subdata(in: (2 * r.lowerBound * window)..<(2 * min(samples.count, r.upperBound * window))))
+    }
+    return out
 }
 
 /// Wraps 16 kHz mono 16-bit PCM in a WAV header.
