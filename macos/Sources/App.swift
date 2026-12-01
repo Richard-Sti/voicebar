@@ -269,9 +269,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             status = "Transcribing with Groq…"
             let start = Date()
             do {
-                let groq = Groq(apiKey: settings.groqKey, language: settings.language, prompt: settings.vocabulary)
+                let groq = Groq(apiKey: settings.groqKey, model: settings.groqModel,
+                                language: settings.language, prompt: settings.vocabulary)
                 let text = try await groq.transcribe(wav: wavData(pcm))
-                lastEngine = "Groq"
+                lastEngine = "Groq (\(settings.groqModel))"
                 logger.notice("Groq transcribed in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public) s")
                 return text
             } catch let error as Groq.Failure where error.status == 429 {
@@ -488,7 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         if Date() < groqPausedUntil {
             return "Groq limit reached: on this Mac until \(Self.clock(groqPausedUntil))"
         }
-        return "Groq, then this Mac once its limit is reached"
+        return "Groq (\(settings.groqModel)), then this Mac once its limit is reached"
     }
 
     private static func clock(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }

@@ -52,6 +52,10 @@ final class Settings: ObservableObject {
     /// Groq first, the local model once Groq's limit is reached; otherwise local only.
     @Published var groqFirst: Bool { didSet { defaults.set(groqFirst, forKey: "groqFirst") } }
     @Published var groqKey: String { didSet { Keychain.set("transcription", groqKey) } }
+    @Published var groqModel: String { didSet { defaults.set(groqModel, forKey: "groqModel") } }
+    /// Choices for the Groq model picker, refreshed from Groq's catalogue.
+    @Published var groqModels = ["whisper-large-v3", "whisper-large-v3-turbo"]
+    @Published var catalogueMessage = ""
     /// Whether the Large V3 weights are in Application Support.
     @Published private(set) var modelInstalled = LocalModel.isInstalled()
     @Published private(set) var modelMessage = ""
@@ -74,10 +78,10 @@ final class Settings: ObservableObject {
     private init() {
         Settings.importPythonConfigOnce()
         let d = UserDefaults.standard
-        // ponytail: leftovers of removed features (correct/delete shortcuts, OpenAI and
-        // the Groq model choice); drop this once every install has run it.
+        // ponytail: leftovers of removed features (correct/delete shortcuts, OpenAI);
+        // drop this once every install has run it.
         Keychain.set("anthropic", "")
-        ["hotkey.edit", "hotkey.delete", "claudeModel", "provider", "groqModel"].forEach { d.removeObject(forKey: $0) }
+        ["hotkey.edit", "hotkey.delete", "claudeModel", "provider"].forEach { d.removeObject(forKey: $0) }
         // Added after the config import, so existing installs get the default once.
         if !d.bool(forKey: "seededBracketHotkey") {
             d.set(Hotkey(key: "j", modifiers: ["cmd", "shift"])!.plist, forKey: "hotkey.\(Action.bracket)")
@@ -97,6 +101,7 @@ final class Settings: ObservableObject {
         keepMicReady = d.bool(forKey: "keepMicReady")
         language = d.string(forKey: "language") ?? "en"
         groqFirst = d.object(forKey: "groqFirst") as? Bool ?? true
+        groqModel = d.string(forKey: "groqModel") ?? "whisper-large-v3-turbo"
         // An empty Keychain falls back to the key in the Python tool's config.
         let key = Keychain.get("transcription")
         groqKey = key.isEmpty ? Config.load().string("transcription", "api_key") ?? "" : key
@@ -268,6 +273,34 @@ struct SettingsView: View {
                 }
                 if settings.groqFirst {
                     SecureField("Groq API key", text: $settings.groqKey)
+                    Picker("Groq model", selection: $settings.groqModel) {
+                        ForEach(settings.groqModels, id: \.self) { id in Text(id).tag(id) }
+                        if !settings.groqModels.contains(settings.groqModel) {
+                            Text("\(settings.groqModel) (saved)").tag(settings.groqModel)
+                        }
+                    }
+                    .task(id: settings.groqKey) {
+                        let key = settings.groqKey
+                        guard key.hasPrefix("gsk_") else {
+                            settings.catalogueMessage = "Enter a Groq API key to refresh the model list."
+                            return
+                        }
+                        do {
+                            try await Task.sleep(for: .milliseconds(500))  // wait until typing stops
+                            let available = try await Groq.whisperModels(key: key)
+                            try Task.checkCancellation()
+                            settings.groqModels = available
+                            settings.catalogueMessage = available.contains(settings.groqModel) ? "" :
+                                "Groq did not list your saved model."
+                        } catch {
+                            if !Task.isCancelled {
+                                settings.catalogueMessage = "Couldn’t refresh Groq models. Showing previous choices."
+                            }
+                        }
+                    }
+                    if !settings.catalogueMessage.isEmpty {
+                        Text(settings.catalogueMessage).foregroundStyle(.secondary)
+                    }
                 }
                 LabeledContent("Local model", value: LocalModel.name)
                 // Always offered, so a damaged file of the right size can be replaced.

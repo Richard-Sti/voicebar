@@ -139,6 +139,9 @@ assert(SavedRecordings.pcm(of: savedDir.appendingPathComponent("0-x-a0.wav")) ==
 try FileManager.default.removeItem(at: savedDir)
 print("saved recording checks passed")
 
+let catalogueJSON = #"{"data":[{"id":"org/whisper-future"},{"id":"chat"},{"id":"whisper-old","active":false}]}"#
+let catalogue = try JSONDecoder().decode(Groq.Catalogue.self, from: Data(catalogueJSON.utf8))
+assert(catalogue.whisperIDs == ["org/whisper-future"])
 assert(Groq.retryAfter("7.5") == 7.5 && Groq.retryAfter(" 60 ") == 60)
 assert(Groq.retryAfter(nil) == nil && Groq.retryAfter("Wed, 21 Oct 2026 07:28:00 GMT") == nil)
 
@@ -191,7 +194,7 @@ if CommandLine.arguments.contains("--groq") {
     let done = DispatchSemaphore(value: 0)
     Task {
         do {
-            let text = try await Groq(apiKey: key, language: "en", prompt: "").transcribe(wav: wav)
+            let text = try await Groq(apiKey: key, model: "whisper-large-v3-turbo", language: "en", prompt: "").transcribe(wav: wav)
             print("groq check: \"\(text)\"")
         } catch {
             print("groq check FAILED: \(error.localizedDescription)")

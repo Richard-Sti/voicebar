@@ -1,6 +1,6 @@
 # VoiceBar
 
-Menu-bar dictation for macOS using Whisper Large V3: on [Groq](https://console.groq.com) until its free-tier limit is reached, then locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on the Mac's GPU. Press a shortcut, speak, and the text is pasted into the focused window.
+Menu-bar dictation for macOS using Whisper: on [Groq](https://console.groq.com) (model chosen in Settings) until its free-tier limit is reached, then Whisper Large V3 locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on the Mac's GPU. Press a shortcut, speak, and the text is pasted into the focused window.
 
 Originally a fork of [williamjameshandley/linux-voice](https://github.com/williamjameshandley/linux-voice) by Will Handley; now developed independently.
 
