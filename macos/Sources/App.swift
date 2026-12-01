@@ -46,11 +46,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     private var modelLoaded = false
     private var status = "Ready" { didSet { logger.notice("status: \(self.status, privacy: .public)") } }
 
-    private let recoveryURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("VoiceBar/failed-recording.wav")
+    private let saved = SavedRecordings()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = Self.editMenu()
+        migrateOldRecovery()
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
@@ -194,10 +194,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     /// Returns false when the recording could not be transcribed (and was saved for a retry).
     @discardableResult
-    private func process(_ pcm: Data, action: Action, target: NSRunningApplication?) async -> Bool {
+    private func process(_ pcm: Data, action: Action, target: NSRunningApplication?,
+                         isRetry: Bool = false) async -> Bool {
+        // A retried recording is already on disk and stays there until it succeeds.
+        func keep() -> String { isRetry ? "recording kept" : saveRecovery(wavData(pcm), action: action) }
         // The audio never leaves the Mac: without the weights it is kept for later.
         guard LocalModel.isInstalled() else {
-            fail("\(LocalModel.name) weights missing; \(saveRecovery(wavData(pcm), action: action))")
+            fail("\(LocalModel.name) weights missing; \(keep())")
             settings.chooseModelFile()
             return false
         }
@@ -215,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                                                 prompt: settings.vocabulary)
             logger.notice("transcribed in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public) s")
         } catch {
-            fail("Transcription failed: \(error.localizedDescription); \(saveRecovery(wavData(pcm), action: action))")
+            fail("Transcription failed: \(error.localizedDescription); \(keep())")
             return false
         }
         guard !isLikelyHallucination(text) else {
@@ -227,7 +230,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         await Typer.waitForModifierRelease()
         if let target, target != NSWorkspace.shared.frontmostApplication {
             target.activate()
-            try? await Task.sleep(for: .milliseconds(150))
+            // Activation is asynchronous; give it up to a second to take effect.
+            for _ in 0..<20 where target != NSWorkspace.shared.frontmostApplication {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        // Text (or Return) typed into whatever app has focus could go anywhere, so
+        // nothing is sent unless the dictation's app is still in front.
+        let name = target?.localizedName ?? "the app"
+        guard target == nil || target == NSWorkspace.shared.frontmostApplication else {
+            fail("Not pasted: \(name) is no longer in front; copy it from Recent dictations")
+            continuingIn = nil
+            return true
         }
 
         let pid = target?.processIdentifier
@@ -237,6 +251,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         continuingIn = pid
         if action == .submit {
             try? await Task.sleep(for: .milliseconds(150))
+            guard target == nil || target == NSWorkspace.shared.frontmostApplication else {
+                fail("Pasted, but Return not pressed: \(name) is no longer in front")
+                continuingIn = nil
+                return true
+            }
             Typer.press(Typer.returnKey)
             continuingIn = nil
         }
@@ -249,27 +268,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     /// Keeps the audio for “Transcribe saved recording”; returns the status to show.
     private func saveRecovery(_ wav: Data, action: Action) -> String {
         do {
-            try FileManager.default.createDirectory(at: recoveryURL.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
-            try wav.write(to: recoveryURL, options: .atomic)
+            try saved.save(wav, action: action.rawValue)
         } catch {
             return "recording could not be saved (\(error.localizedDescription))"
         }
-        UserDefaults.standard.set(action.rawValue, forKey: "recoveryAction")
         return "recording saved, use “Transcribe saved recording”"
     }
 
+    /// Moves the single recording older versions kept into the saved-recordings folder.
+    private func migrateOldRecovery() {
+        let old = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("VoiceBar/failed-recording.wav")
+        guard let wav = try? Data(contentsOf: old) else { return }
+        let action = UserDefaults.standard.integer(forKey: "recoveryAction")
+        if (try? saved.save(wav, action: action)) != nil { try? FileManager.default.removeItem(at: old) }
+        UserDefaults.standard.removeObject(forKey: "recoveryAction")
+    }
+
+    /// Transcribes the oldest saved recording into the frontmost app.
     @objc private func transcribeSaved() {
-        // The app writes 44-byte headers and whole 16-bit samples; anything else is not ours.
-        guard state == .idle, let wav = try? Data(contentsOf: recoveryURL),
-              wav.count > 44, wav.count % 2 == 0 else { return }
+        guard state == .idle, let next = saved.all().first else { return }
+        guard let pcm = SavedRecordings.pcm(of: next.file) else {
+            try? FileManager.default.removeItem(at: next.file)
+            fail("Discarded a damaged saved recording")
+            return
+        }
         let target = NSWorkspace.shared.frontmostApplication
-        let action = Action(rawValue: UserDefaults.standard.integer(forKey: "recoveryAction")) ?? .record
+        let action = Action(rawValue: next.action) ?? .record
         state = .processing
         Task {
             // Deleted only once transcribed, so quitting midway keeps it.
-            if await process(Data(wav.dropFirst(44)), action: action, target: target) {
-                try? FileManager.default.removeItem(at: recoveryURL)
+            if await process(pcm, action: action, target: target, isRetry: true) {
+                try? FileManager.default.removeItem(at: next.file)
             }
             state = .idle
         }
@@ -353,8 +383,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         let wrapItem = NSMenuItem()
         wrapItem.view = row
         menu.addItem(wrapItem)
-        if FileManager.default.fileExists(atPath: recoveryURL.path) {
-            action("Transcribe saved recording", #selector(transcribeSaved))
+        let savedCount = saved.all().count
+        if savedCount > 0 {
+            action(savedCount == 1 ? "Transcribe saved recording"
+                                   : "Transcribe saved recording (oldest of \(savedCount))",
+                   #selector(transcribeSaved))
         }
         menu.addItem(.separator())
         action("Settings…", #selector(openSettings), key: ",")

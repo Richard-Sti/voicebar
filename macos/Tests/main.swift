@@ -125,6 +125,19 @@ assert(abcHash == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f2001
 do { try LocalModel.importFile(notModel); fatalError("imported a file that is not the model") } catch {}
 print("model file checks passed")
 
+// Failed recordings queue up instead of overwriting each other; retries take the oldest.
+let savedDir = FileManager.default.temporaryDirectory.appendingPathComponent("voicebar-saved-\(UUID().uuidString)")
+let queue = SavedRecordings(directory: savedDir)
+let first = wavData(Data(repeating: 1, count: 3200)), second = wavData(Data(repeating: 2, count: 3200))
+try queue.save(first, action: 2, at: Date(timeIntervalSince1970: 1_000))
+try queue.save(second, action: 0, at: Date(timeIntervalSince1970: 2_000))
+assert(queue.all().map(\.action) == [2, 0], "oldest first, each with its own action")
+assert(SavedRecordings.pcm(of: queue.all()[0].file) == first.dropFirst(44))
+try Data(count: 45).write(to: savedDir.appendingPathComponent("0-x-a0.wav"))
+assert(SavedRecordings.pcm(of: savedDir.appendingPathComponent("0-x-a0.wav")) == nil, "truncated file rejected")
+try FileManager.default.removeItem(at: savedDir)
+print("saved recording checks passed")
+
 /// Speech synthesised by `say` as 16 kHz mono 16-bit PCM, the Recorder's format.
 func spoken(_ text: String) throws -> Data {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("voicebar-say.wav")

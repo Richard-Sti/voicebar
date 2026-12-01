@@ -60,9 +60,11 @@ final class Settings: ObservableObject {
     private init() {
         Settings.importPythonConfigOnce()
         let d = UserDefaults.standard
-        // ponytail: leftovers of the removed correct/delete shortcuts; drop this once every install has run it.
+        // ponytail: leftovers of removed features (correct/delete shortcuts, cloud
+        // transcription and its API key); drop this once every install has run it.
         Keychain.set("anthropic", "")
-        ["hotkey.edit", "hotkey.delete", "claudeModel"].forEach { d.removeObject(forKey: $0) }
+        Keychain.set("transcription", "")
+        ["hotkey.edit", "hotkey.delete", "claudeModel", "provider", "groqModel"].forEach { d.removeObject(forKey: $0) }
         // Added after the config import, so existing installs get the default once.
         if !d.bool(forKey: "seededBracketHotkey") {
             d.set(Hotkey(key: "j", modifiers: ["cmd", "shift"])!.plist, forKey: "hotkey.\(Action.bracket)")

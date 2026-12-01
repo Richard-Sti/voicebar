@@ -16,6 +16,16 @@ FLAGS="-import-objc-header Sources/WhisperBridge.h -Xcc -Ibuild/whisper-$ARCH/in
     -framework Accelerate -framework Metal -framework Foundation"
 if [ -f "$PREFIX/$VERSION" ]; then echo $FLAGS; exit 0; fi
 
+# build.sh and check.sh may start this at the same time; one builds, the other waits.
+LOCK=build/whisper-$ARCH.lock
+mkdir -p build
+until mkdir "$LOCK" 2>/dev/null; do
+    echo "Waiting for another whisper.cpp build (remove $LOCK if none is running)..." >&2
+    sleep 2
+done
+trap 'rmdir "$LOCK"' EXIT
+if [ -f "$PREFIX/$VERSION" ]; then echo $FLAGS; exit 0; fi
+
 SRC=build/vendor/whisper.cpp-$VERSION-$ARCH
 rm -rf "$SRC" "$PREFIX"
 mkdir -p "$SRC"

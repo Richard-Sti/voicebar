@@ -281,3 +281,39 @@ func wavData(_ pcm: Data, sampleRate: Int = Recorder.sampleRate) -> Data {
     d.append(pcm)
     return d
 }
+
+/// Recordings that could not be transcribed, kept on disk (one WAV each, oldest
+/// first) until a retry succeeds, so a later failure never overwrites an earlier one.
+struct SavedRecordings {
+    var directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("VoiceBar/Saved recordings")
+
+    /// Saves under a sortable name that also records the shortcut's action.
+    @discardableResult
+    func save(_ wav: Data, action: Int, at date: Date = Date()) throws -> URL {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let stamp = String(format: "%015.0f", date.timeIntervalSince1970 * 1000)
+        let file = directory.appendingPathComponent("\(stamp)-\(UUID().uuidString.prefix(8))-a\(action).wav")
+        try wav.write(to: file, options: .atomic)
+        return file
+    }
+
+    /// Saved recordings, oldest first, with the action each was dictated with.
+    func all() -> [(file: URL, action: Int)] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "wav" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .map { file in
+                let tag = file.deletingPathExtension().lastPathComponent.split(separator: "-").last ?? ""
+                return (file, tag.hasPrefix("a") ? Int(tag.dropFirst()) ?? 0 : 0)
+            }
+    }
+
+    /// The PCM of a saved recording, or nil if the file is not one of ours
+    /// (a 44-byte header followed by whole 16-bit samples).
+    static func pcm(of file: URL) -> Data? {
+        guard let wav = try? Data(contentsOf: file), wav.count > 44, wav.count % 2 == 0,
+              String(decoding: wav.prefix(4), as: UTF8.self) == "RIFF" else { return nil }
+        return Data(wav.dropFirst(44))
+    }
+}
