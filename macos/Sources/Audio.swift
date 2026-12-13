@@ -15,6 +15,7 @@ final class Recorder {
         channels: 1, interleaved: true)!
     private var unit: AudioUnit?
     private var converter: AVAudioConverter?
+    private var outputBuffer: AVAudioPCMBuffer?
     private var renderBuffer: AVAudioPCMBuffer?
     private var listeners: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
 
@@ -136,8 +137,12 @@ final class Recorder {
         size = UInt32(MemoryLayout<UInt32>.size)
         AudioUnitGetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0,
                              &maxFrames, &size)
-        renderBuffer = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: max(maxFrames, 4096))
+        let capacity = max(maxFrames, 4096)
+        renderBuffer = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: capacity)
+        let converted = AVAudioFrameCount(Double(capacity) * outFormat.sampleRate / inFormat.sampleRate) + 32
+        outputBuffer = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: converted)
         converter = AVAudioConverter(from: inFormat, to: outFormat)
+        guard renderBuffer != nil, outputBuffer != nil, converter != nil else { throw NoInput() }
         // Take the first channel of a multichannel input; without an explicit
         // map the conversion to mono can come out silent.
         converter?.channelMap = [0]
@@ -182,10 +187,8 @@ final class Recorder {
     }
 
     private func append(_ buffer: AVAudioPCMBuffer) {
-        guard let converter else { return }
-        let ratio = outFormat.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else { return }
+        guard let converter, let out = outputBuffer else { return }
+        out.frameLength = 0
         var fed = false
         var error: NSError?
         converter.convert(to: out, error: &error) { _, status in
@@ -195,12 +198,12 @@ final class Recorder {
             return buffer
         }
         guard error == nil, let samples = out.int16ChannelData, out.frameLength > 0 else { return }
-        let bytes = Data(bytes: samples[0], count: Int(out.frameLength) * 2)
+        let bytes = UnsafeRawBufferPointer(start: samples[0], count: Int(out.frameLength) * 2)
         lock.withLock {
             if capturing {
-                pcm.append(bytes)
+                pcm.append(contentsOf: bytes)
             } else if warm {
-                preroll.append(bytes)
+                preroll.append(contentsOf: bytes)
                 if preroll.count > Self.prerollBytes { preroll.removeFirst(preroll.count - Self.prerollBytes) }
             }
         }
@@ -274,11 +277,14 @@ func peakLevel(_ pcm: Data) -> Int {
 /// turns into "Thanks for watching!". All-quiet audio is returned unchanged.
 func trimmingSilence(_ pcm: Data, threshold: Int, padding: Double = 0.3, pause: Double = 0.8,
                      sampleRate: Int = Recorder.sampleRate) -> Data {
-    let samples = pcm.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
     let window = sampleRate / 50  // 20 ms
-    let windows = (samples.count + window - 1) / window
-    let loud = (0..<windows).map { w in
-        samples[(w * window)..<min(samples.count, (w + 1) * window)].contains { abs(Int($0)) >= threshold }
+    let count = pcm.count / 2
+    let windows = (count + window - 1) / window
+    let loud = pcm.withUnsafeBytes { raw in
+        let samples = raw.bindMemory(to: Int16.self)
+        return (0..<windows).map { w in
+            samples[(w * window)..<min(count, (w + 1) * window)].contains { abs(Int($0)) >= threshold }
+        }
     }
     guard let first = loud.firstIndex(of: true), let last = loud.lastIndex(of: true) else { return pcm }
     let padWindows = Int(padding * 50), pauseWindows = Int(pause * 50)
@@ -300,9 +306,12 @@ func trimmingSilence(_ pcm: Data, threshold: Int, padding: Double = 0.3, pause: 
         w += 1
     }
     keep.append(segmentStart..<min(windows, last + 1 + padWindows))
+    if keep.count == 1, keep[0] == 0..<windows { return pcm }
     var out = Data()
     for r in keep {
-        out.append(pcm.subdata(in: (2 * r.lowerBound * window)..<(2 * min(samples.count, r.upperBound * window))))
+        let start = pcm.startIndex + 2 * r.lowerBound * window
+        let end = pcm.startIndex + 2 * min(count, r.upperBound * window)
+        out.append(pcm[start..<end])
     }
     return out
 }

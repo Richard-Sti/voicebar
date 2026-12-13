@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
     }
     private let indicator = RecordingIndicator()
-    private var recordingID = 0
+    private var recordingTimeout: Task<Void, Never>?
     private var activeAction = Action.record
     private var targetApp: NSRunningApplication?
 
@@ -47,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     /// Set after a dictation loads the weights; later ones reuse them until idle.
     private var modelLoaded = false
     private static let releaseAfter: Duration = .seconds(600)
-    private var lastLocalUse = 0
+    private var releaseTask: Task<Void, Never>?
     private var usage = UsageLog.load() { didSet { usage.save() } }
     /// Which service transcribed the last dictation, for the menu's status line.
     private var lastEngine = "Groq"
@@ -165,16 +165,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         status = "Recording (\(action)) for \(targetApp?.localizedName ?? "unknown app")"
         NSSound(named: "Tink")?.play()
 
-        recordingID += 1
-        let id = recordingID
-        Task {
-            try? await Task.sleep(for: .seconds(Self.maxSeconds))
-            if state == .recording, recordingID == id { stopRecording() }
+        recordingTimeout = Task {
+            do { try await Task.sleep(for: .seconds(Self.maxSeconds)) } catch { return }
+            if !Task.isCancelled { stopRecording() }
         }
     }
 
     private func stopRecording(discard: Bool = false) {
         guard state == .recording else { return }
+        recordingTimeout?.cancel()
+        recordingTimeout = nil
         let pcm = recorder.stop()
         if discard {
             status = "Recording discarded"
@@ -182,14 +182,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             return
         }
         let seconds = Self.seconds(pcm)
-        logger.notice("recorded \(seconds, format: .fixed(precision: 2), privacy: .public) s (\(String(describing: self.activeAction), privacy: .public)), peak \(peakLevel(pcm), privacy: .public)")
+        let peak = peakLevel(pcm)
+        logger.notice("recorded \(seconds, format: .fixed(precision: 2), privacy: .public) s (\(String(describing: self.activeAction), privacy: .public)), peak \(peak, privacy: .public)")
         guard seconds >= Self.minSeconds else {
             status = "Recording too short"
             state = .idle
             return
         }
         // ponytail: fixed threshold (~-36 dBFS peak); make it a setting if a quiet mic trips it.
-        guard peakLevel(pcm) >= Self.silencePeak else {
+        guard peak >= Self.silencePeak else {
             status = "Only silence recorded"
             state = .idle
             return
@@ -325,7 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     private func transcribeLocally(_ pcm: Data, prompt: String) async throws -> String {
         guard LocalModel.isInstalled() else { throw WhisperError("\(LocalModel.name) weights missing") }
-        lastLocalUse += 1
+        releaseTask?.cancel()
         defer { scheduleRelease() }
         if !modelLoaded {
             status = "Loading \(LocalModel.name)…"
@@ -344,13 +345,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     /// Frees the model's ~3.5 GB once it has gone unused for a while.
     private func scheduleRelease() {
-        let use = lastLocalUse
-        Task {
-            try? await Task.sleep(for: Self.releaseAfter)
-            guard use == lastLocalUse, modelLoaded else { return }
+        guard modelLoaded else { return }
+        releaseTask = Task {
+            do { try await Task.sleep(for: Self.releaseAfter) } catch { return }
+            guard !Task.isCancelled else { return }
+            // A dictation starting during release must queue a reload on the Whisper queue.
+            modelLoaded = false
             await whisper.release()
-            // A dictation that started meanwhile has bumped lastLocalUse and reloads it itself.
-            if use == lastLocalUse { modelLoaded = false }
             logger.notice("released the local model after idling")
         }
     }

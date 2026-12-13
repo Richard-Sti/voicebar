@@ -99,6 +99,7 @@ assert(abs(Double(tightened.count) / 32000 - 3.4) < 0.05, "tightened to \(Double
 // A short pause between words is left as it is.
 let shortPause = tone(1, 3000) + tone(0.5, 10) + tone(1, 3000)
 assert(trimmingSilence(shortPause, threshold: 500) == shortPause)
+assert(trimmingSilence((Data([0, 0]) + padded).dropFirst(2), threshold: 500) == trimmed)
 
 // Empty insertion lands where typing should begin, including Unicode suffixes.
 assert(emptyWrapper("\\rs{...}") == ("\\rs{}", 1))
