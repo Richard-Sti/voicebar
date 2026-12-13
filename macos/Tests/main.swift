@@ -73,6 +73,14 @@ assert(strippingOutros("First point, thanks for watching! Second point.")
 assert(strippingOutros("I kept thanks for watching in the script") ==
     ("I kept thanks for watching in the script", false))
 assert(strippingOutros("Okay, thank you.") == ("Okay, thank you.", false))
+// A closing thanks after other speech is flagged for a second transcription.
+assert(withoutClosingThanks("Why would I care about it? Thank you.") == "Why would I care about it?")
+assert(withoutClosingThanks("Send it on Friday. Thanks!") == "Send it on Friday.")
+assert(withoutClosingThanks("Version 2.5 is out. Thank you very much.") == "Version 2.5 is out.")
+assert(withoutClosingThanks("Thank you.") == nil)
+assert(withoutClosingThanks("Okay, thank you.") == nil)
+assert(withoutClosingThanks("Say thank you. Then go.") == nil)
+assert(withoutClosingThanks("Thank you for the referee report.") == nil)
 
 // Silence trimming keeps the speech plus padding and leaves all-quiet audio alone.
 func tone(_ seconds: Double, _ level: Int16) -> Data {

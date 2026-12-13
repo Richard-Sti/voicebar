@@ -268,16 +268,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     /// ("… Thanks for watching!"), which can also stand in for the words it skipped,
     /// the clip is transcribed once more with another model (Groq) or without the
     /// vocabulary prompt (this Mac), and the fuller of the two cleaned results is kept.
+    /// A closing "Thank you." also triggers the second attempt and is kept only when
+    /// both attempts hear it.
     private func transcribeChecked(_ pcm: Data) async throws -> String {
         let first = try await transcribe(pcm)
-        let (text, outro) = strippingOutros(first)
+        var (text, outro) = strippingOutros(first)
+        let unthanked = withoutClosingThanks(text)
         let fillerOnly = !first.isEmpty && isLikelyHallucination(first) && Self.seconds(pcm) >= 2
-        guard outro || fillerOnly else { return text }
+        guard outro || fillerOnly || unthanked != nil else { return text }
         logger.notice("Whisper filler in “\(first, privacy: .public)”; transcribing again")
-        status = "Whisper added “\(first.suffix(30))”; transcribing again…"
+        status = "Checking “\(first.suffix(30))”; transcribing again…"
         guard let again = try? await transcribe(pcm, retry: true) else { return text }
-        let retried = strippingOutros(again).text
+        var retried = strippingOutros(again).text
         logger.notice("retry gave “\(again, privacy: .public)”")
+        let retriedUnthanked = withoutClosingThanks(retried)
+        if unthanked == nil || retriedUnthanked == nil {
+            text = unthanked ?? text
+            retried = retriedUnthanked ?? retried
+        }
         if isLikelyHallucination(retried) { return text }
         return isLikelyHallucination(text) || retried.count > text.count ? retried : text
     }

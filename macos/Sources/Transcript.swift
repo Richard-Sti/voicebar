@@ -52,6 +52,28 @@ func strippingOutros(_ transcript: String) -> (text: String, stripped: Bool) {
     return (text, stripped)
 }
 
+/// Closings Whisper also tacks onto real dictations from the quiet at their end.
+private let whisperClosingPhrases: Set<String> = [
+    "thank you", "thanks", "thank you very much", "thank you so much", "thanks a lot",
+]
+
+/// The transcript without a closing "Thank you." that follows other speech, or nil
+/// when it has none. Whisper sometimes adds one ("… arithmetic intensity? Thank
+/// you."), but people say it too, so the caller decides by transcribing again.
+func withoutClosingThanks(_ transcript: String) -> String? {
+    let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    var end = trimmed.endIndex
+    // Skip the closing's own punctuation, then find where the sentence before it ends.
+    while end > trimmed.startIndex, ".!?".contains(trimmed[trimmed.index(before: end)]) {
+        end = trimmed.index(before: end)
+    }
+    guard let stop = trimmed[..<end].lastIndex(where: { ".!?".contains($0) }) else { return nil }
+    let head = trimmed[...stop], tail = trimmed[trimmed.index(after: stop)...]
+    guard tail.first?.isWhitespace == true, whisperClosingPhrases.contains(normalise(tail)),
+          !normalise(head).isEmpty else { return nil }
+    return String(head)
+}
+
 /// For a sentence that ends in an outro Whisper tacked on ("… definitions, Thank
 /// you for watching!"), the part before it, closed with a full stop. The outro must
 /// follow a comma, semicolon, colon or dash, or start with a capital mid-sentence,
