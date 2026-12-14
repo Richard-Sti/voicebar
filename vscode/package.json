@@ -1,0 +1,16 @@
+{
+  "name": "voicebar",
+  "displayName": "VoiceBar",
+  "publisher": "rstiskalek",
+  "version": "0.1.2",
+  "engines": { "vscode": "^1.100.0" },
+  "main": "./extension.js",
+  "extensionKind": ["ui"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "contributes": {
+    "commands": [
+      { "command": "voicebar.pair", "title": "VoiceBar: Pair Editing Session" },
+      { "command": "voicebar.disconnect", "title": "VoiceBar: Disconnect Editing Session" }
+    ]
+  }
+}

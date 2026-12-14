@@ -5,10 +5,11 @@ enum Action: Int, CaseIterable {
     case record, submit
     /// Dictates like `.record`, wrapping the text in the user's template.
     case bracket
-    /// Escape, bound only while recording: stops and discards the recording.
+    /// Escape, bound during recording and edit transcription: stops and discards the recording.
     case escape
     /// Inserts the wrapper with the cursor at its placeholder, without recording.
     case insertWrapper
+    case voiceEdit
 }
 
 /// A key plus the exact set of modifiers held with it.

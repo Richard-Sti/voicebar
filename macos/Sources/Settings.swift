@@ -96,6 +96,14 @@ final class Settings: ObservableObject {
         for action in Action.allCases {
             keys[action] = Hotkey(plist: d.object(forKey: "hotkey.\(action)"))
         }
+        if !d.bool(forKey: "seededVoiceEdit") {
+            let edit = Hotkey(key: "h", modifiers: ["cmd", "shift"])!
+            if !keys.values.contains(edit) {
+                keys[.voiceEdit] = edit
+                d.set(edit.plist, forKey: "hotkey.voiceEdit")
+            }
+            d.set(true, forKey: "seededVoiceEdit")
+        }
         hotkeys = keys
         holdToTalk = d.object(forKey: "holdToTalk") as? Bool ?? false  // default: tap to start and stop
         keepMicReady = d.bool(forKey: "keepMicReady")
@@ -252,6 +260,7 @@ struct SettingsView: View {
                 LabeledContent("Dictate and press Return") { ShortcutField(action: .submit) }
                 LabeledContent("Dictate wrapped") { ShortcutField(action: .bracket) }
                 LabeledContent("Insert empty wrapper") { ShortcutField(action: .insertWrapper) }
+                LabeledContent("Edit in paired VS Code session") { ShortcutField(action: .voiceEdit) }
                 TextField("Wrap in", text: $settings.wrapTemplate, prompt: Text("empty: no wrapping"))
                 Picker("Recording", selection: $settings.holdToTalk) {
                     Text("Press to start, press again to stop").tag(false)

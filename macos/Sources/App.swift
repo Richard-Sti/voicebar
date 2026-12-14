@@ -20,8 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     private enum State { case idle, recording, processing }
     private var state = State.idle {
         didSet {
+            if state == .idle { finishEdit() }
             updateIcon()
-            HotkeyCenter.shared.setEscapeEnabled(state == .recording)
+            HotkeyCenter.shared.setEscapeEnabled(state == .recording || edit != nil)
             switch state {
             case .idle: indicator.hide()
             case .recording: indicator.show(.systemRed, reposition: true)
@@ -31,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     }
     private let indicator = RecordingIndicator()
     private var recordingTimeout: Task<Void, Never>?
+    private var edit: VoiceEdit?
+    private var editTask: Task<Void, Never>?
     private var activeAction = Action.record
     private var targetApp: NSRunningApplication?
 
@@ -97,7 +100,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             """)
     }
 
-    func applicationWillTerminate(_ notification: Notification) { whisper.shutdown() }
+    func applicationWillTerminate(_ notification: Notification) {
+        edit?.close()
+        whisper.shutdown()
+    }
 
     // MARK: - Shortcuts
 
@@ -114,7 +120,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     }
 
     private func hotkeyDown(_ action: Action) {
-        if action == .escape { stopRecording(discard: true); return }
+        if action == .escape {
+            if state == .recording { stopRecording(discard: true) }
+            else { editTask?.cancel(); edit?.close() }
+            return
+        }
         if action == .insertWrapper { insertWrapper(); return }
         switch state {
         case .idle: startRecording(action)
@@ -153,9 +163,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     // MARK: - Recording
 
     private func startRecording(_ action: Action) {
+        if action == .voiceEdit {
+            guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.microsoft.VSCode" else {
+                fail("Select saved text in a paired VS Code window")
+                return
+            }
+            do { edit = try VoiceEdit() }
+            catch { fail("Could not start VoiceBar edit"); return }
+            continuingIn = nil
+        }
         do {
             try recorder.start()
         } catch {
+            finishEdit()
             fail("Microphone: \(error.localizedDescription)")
             return
         }
@@ -165,10 +185,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         status = "Recording (\(action)) for \(targetApp?.localizedName ?? "unknown app")"
         NSSound(named: "Tink")?.play()
 
+        if let edit {
+            editTask = Task {
+                guard !(await edit.ready()), self.edit === edit, state == .recording else { return }
+                stopRecording(discard: true)
+                fail("Select saved text and pair a session in VS Code")
+            }
+        }
         recordingTimeout = Task {
             do { try await Task.sleep(for: .seconds(Self.maxSeconds)) } catch { return }
             if !Task.isCancelled { stopRecording() }
         }
+    }
+
+    private func finishEdit() {
+        editTask?.cancel()
+        editTask = nil
+        edit?.close()
+        edit = nil
     }
 
     private func stopRecording(discard: Bool = false) {
@@ -196,6 +230,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             return
         }
         state = .processing
+        if let edit {
+            editTask?.cancel()
+            editTask = Task {
+                defer { state = .idle }
+                guard await edit.ready() else { fail("VS Code did not accept the selection"); return }
+                do {
+                    let instruction = try await transcribeChecked(trimmingSilence(pcm, threshold: Self.silencePeak))
+                    try Task.checkCancellation()
+                    guard !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          !isLikelyHallucination(instruction) else { fail("No instruction detected"); return }
+                    guard targetApp == NSWorkspace.shared.frontmostApplication else {
+                        fail("Edit cancelled because focus changed")
+                        return
+                    }
+                    try edit.submit(instruction)
+                    status = "Instruction handed to VS Code"
+                } catch {
+                    if Task.isCancelled { status = "Edit cancelled" }
+                    else { fail("Could not transcribe or deliver the edit") }
+                }
+            }
+            return
+        }
         let action = activeAction
         let target = targetApp
         Task {
@@ -208,6 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     @discardableResult
     private func process(_ pcm: Data, action: Action, target: NSRunningApplication?,
                          isRetry: Bool = false) async -> Bool {
+        guard action != .voiceEdit else { return false }
         // A retried recording is already on disk and stays there until it succeeds.
         func keep() -> String { isRetry ? "recording kept" : saveRecovery(wavData(pcm), action: action) }
         let text: String
@@ -277,11 +335,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         let unthanked = withoutClosingThanks(text)
         let fillerOnly = !first.isEmpty && isLikelyHallucination(first) && Self.seconds(pcm) >= 2
         guard outro || fillerOnly || unthanked != nil else { return text }
-        logger.notice("Whisper filler in “\(first, privacy: .public)”; transcribing again")
-        status = "Checking “\(first.suffix(30))”; transcribing again…"
+        status = "Checking transcription…"
         guard let again = try? await transcribe(pcm, retry: true) else { return text }
         var retried = strippingOutros(again).text
-        logger.notice("retry gave “\(again, privacy: .public)”")
         let retriedUnthanked = withoutClosingThanks(retried)
         if unthanked == nil || retriedUnthanked == nil {
             text = unthanked ?? text
@@ -447,6 +503,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         menu.addItem(.separator())
         if let hotkey = settings.hotkeys[.record] {
             info("\(settings.holdToTalk ? "Hold" : "Press") \(hotkey.label) to dictate")
+        }
+        if let hotkey = settings.hotkeys[.voiceEdit] {
+            info("\(settings.holdToTalk ? "Hold" : "Press") \(hotkey.label) to edit in VS Code")
         }
         if let hotkey = settings.hotkeys[.insertWrapper] {
             info("Press \(hotkey.label) to insert empty wrapper")

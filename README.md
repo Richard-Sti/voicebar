@@ -63,7 +63,22 @@ All shortcuts are set in Settings (click a field and press the keys). Defaults:
 | `Cmd+Shift+Ctrl+Space` | Dictate, then press Return |
 | `Cmd+Shift+J` | Dictate, wrapped in a template such as `\rs{...}` (`...` is the dictation; type it in the menu bar or Settings) |
 | `Cmd+Shift+K` | Insert the empty wrapper and move the cursor to its `...` (or `…`) placeholder, without recording |
-| `Esc` | Cancel and discard a recording |
+| `Cmd+Shift+H` | Send a spoken edit to one paired VS Code session |
+| `Esc` | Discard a recording or cancel an edit before handoff |
+
+### Editing with an existing session
+
+Run `./vscode/install.sh` (requires Python 3 and the `code` command). In a trusted local VS Code window, run **VoiceBar: Pair Editing Session** from the Command Palette. Select an integrated Claude Code terminal running in the paper folder or enter a Codex thread UUID from `/status` → Session. The extension expects the selected CLI in `~/.local/bin`. Pairing lasts for this window until disconnected or reloaded. Click the status bar ID to change it, or run **VoiceBar: Disconnect Editing Session**.
+
+Save the file, select one passage and press **⌘⇧H** to start and again to finish (or hold and release in hold mode). Keep the selection and window unchanged. Claude can be working. VoiceBar submits the request as the next message in the paired terminal. Keep the input line empty and resolve any approval prompts first. A terminal with unfinished input can append the request to that input. Check the session for approval prompts and inspect the file diff. The agent edits the saved file using its own permissions. Escape cannot recall a delivered instruction and editor Undo may not undo an external change.
+
+VoiceBar sends audio through the configured transcription path. The paired agent receives the file path, range, selected text and instruction via a private request file under `~/Library/Application Support/VoiceBar/Edits`. The extension schedules deletion after ten minutes and cleans stale requests on activation. A delayed session may miss the request. The session can retain the content in its history. Local transcription alone does not make the edit local.
+
+After an upgrade, check the version beside the paired ID. If it is missing or outdated, save your work and use **Developer: Reload Window**, then pair again. **View → Output → VoiceBar** shows the last delivery stage without the selected text or transcript. Submission is not confirmation that the agent applied the edit.
+
+Run `node vscode/test.js` for offline pairing checks.
+
+### Wrappers
 
 The empty-wrapper shortcut uses the same **Wrap in** setting: `\rs{...}` inserts `\rs{}` with the cursor inside the braces.
 Without a placeholder, the cursor stays at the end.
